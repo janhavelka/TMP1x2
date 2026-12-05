@@ -24,6 +24,10 @@
 
 ### Fixed
 
+- Stop recompiling the Arduino framework on every PlatformIO build:
+  `generate_version.py` also runs as a `post:` script and adds the build time
+  and commit to project sources only. Without the `post:` entry it warns and
+  keeps the old global defines.
 - Correlate HIL command completion with fresh bus-silent CLI markers; reject
   stale, duplicate, wrong-kind and late evidence without retrying lost framing.
 - Check all diagnostic detail rows, batch temperature extrema and advancing
