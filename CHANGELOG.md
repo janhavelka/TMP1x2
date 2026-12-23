@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+All notable changes are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
 
 ### Changed
 
@@ -126,7 +130,7 @@
   framework-free headers, IDF component naming and isolated release consumers.
 - Cross-library audit and clarified callback lifetime/configuration timing contracts.
 
-## 1.0.0 - 2026-09-22
+## [1.0.0] - 2026-09-22
 
 ### Added
 
