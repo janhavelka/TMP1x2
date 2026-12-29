@@ -31,6 +31,11 @@ MAX_RESULTS = 10000
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PROMPT = re.compile(r"(?:^|\n)(?:> )+$")
 ERROR = re.compile(r"\[E\]\s+(\w+)")
+AUTOMATIC_KINDS = {"begin": "INITIALIZE", "init": "INITIALIZE", "measure": "READ", "request": "READ",
+                   "recover": "RECOVER", "shutdown": "SHUTDOWN"}
+OPERATION_START = re.compile(r"Operation started: token=([0-9]{1,10}) kind=(\w+); job and cancel remain available\.")
+OPERATION_RESULT = re.compile(r"Operation result: token=([1-9][0-9]{0,9}) kind=(INITIALIZE|CONFIGURE|RECOVER|SHUTDOWN|READ) "
+                              r"elapsed=([0-9]{1,10}) ms write-attempted=(yes|no)")
 DIAGNOSTIC = re.compile(r"Diagnostic summary: (complete|cancelled|active) pass=(\d+) fail=(\d+) skip=(\d+)")
 DISCOVERY = re.compile(r"Discovery (complete|cancelled): checked=(\d+) ack=(\d+) readable=(\d+) candidates=(\d+) incompatible=(\d+) absent=(\d+) errors=(\d+) identity=unverified")
 RUN = re.compile(r"Run: (active|stopped) target=(\d+) completed=(\d+) ok=(\d+) fail=(\d+) elapsed=(\d+) ms remaining=(\d+)")
@@ -178,7 +183,7 @@ class EvidenceFiles:
 
 
 def is_operation(command: str) -> bool:
-    return command in {"measure", "recover", "shutdown"} or command.split()[0] in {
+    return command in AUTOMATIC_KINDS or command.split()[0] in {
         "mode", "rate", "extended", "threshold", "alert", "polarity", "faults"}
 
 
@@ -191,9 +196,12 @@ def operation_status(output: str):
 
 
 def operation_admission(command: str, output: str):
-    started = one_record(output, "Operation started:", r"Operation started: token=([0-9]{1,10}) kind=(\w+); job and cancel remain available\.")
-    kind = {"measure": "READ", "recover": "RECOVER", "shutdown": "SHUTDOWN",
-            "init": "INITIALIZE", "read": "READ"}.get(command.removeprefix("job start ").split()[0], "CONFIGURE")
+    started = one_record(output, "Operation started:", OPERATION_START)
+    if command.startswith("job start "):
+        job = command.removeprefix("job start ").partition(" ")[0]
+        kind = {"init": "INITIALIZE", "recover": "RECOVER", "shutdown": "SHUTDOWN", "read": "READ"}.get(job)
+    else:
+        kind = AUTOMATIC_KINDS.get(command, "CONFIGURE")
     if started[2] != kind or not 0 < int(started[1]) <= 0xFFFFFFFF:
         raise CheckError("operation admission has the wrong kind or an invalid token")
     return started
@@ -241,18 +249,23 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
     if not completed:
         return "INCONCLUSIVE", "deadline expired before a complete response"
     errors = ERROR.findall(output)
+    if is_operation(command) and (not errors or "Operation started:" in output or "Operation result:" in output):
+        # A failed operation still consumes its token. Check its identity before
+        # treating an error as a framed device failure.
+        started = operation_admission(command, output)
+        progress = one_record(output, "[I] IN_PROGRESS", r"\[I\] IN_PROGRESS detail=0(?:: (.+))?")
+        check_status_message(progress[1])
+        terminal_record = one_record(output, "Operation result:", OPERATION_RESULT)
+        if terminal_record.groups()[:2] != started.groups():
+            raise CheckError("operation result does not match its admission")
+        if not output.index(started[0]) < output.index(progress[0]) < output.index(terminal_record[0]):
+            raise CheckError("operation admission, progress and result are out of order")
     expected_cancel = command == "stop" and errors and all(error == "CANCELLED" for error in errors) and "Operation result:" in output
     if errors and not expected_cancel:
         return "FAIL", errors[0]
     if "[FAIL]" in output:
         return "FAIL", "firmware diagnostic reported a failed check"
     if is_operation(command):
-        started = operation_admission(command, output)
-        terminal_record = one_record(output, "Operation result:", r"Operation result: token=(\d+) kind=(\w+)\b.*")
-        if terminal_record.groups() != started.groups():
-            raise CheckError("operation result does not match its admission")
-        if output.index("Operation result:") < output.index("Operation started:"):
-            raise CheckError("operation result precedes admission")
         one_record(output, "[I] OK", r"\[I\] OK detail=0(?:: OK)?")
         terminal = operation_status(output)
         if not response_complete(command, output) or terminal is None or terminal.groups() != ("I", "OK"):
@@ -360,40 +373,73 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
     return "PASS", "complete response with required checks"
 
 
-def manual_terminal(command: str, output: str) -> tuple[int, str, bool] | None:
-    """Parse a completed manual job, allowing ordinary rejections and in-progress polls."""
+def check_status_message(message: str | None):
+    # A missing newline must not turn a second record into diagnostic prose.
+    if re.search(r"\[(?:I|E|FAIL)\]|Operation (?:result|started):|Poll:|Diagnostic summary:", message or ""):
+        raise CheckError("merged records in status message")
+
+
+def manual_status(line: str) -> tuple[str, int]:
+    status = re.fullmatch(r"\[([IE])\] ([A-Z][A-Z_0-9]*) detail=(-?[0-9]{1,10})(?:: (.+))?", line)
+    if not status or not -0x80000000 <= int(status[3]) <= 0x7FFFFFFF:
+        raise CheckError("malformed manual status record")
+    if (status[1] == "I") != (status[2] in {"OK", "IN_PROGRESS"}):
+        raise CheckError("manual status level contradicts its code")
+    check_status_message(status[4])
+    return status[2], int(status[3])
+
+
+def manual_reply(command: str, output: str) -> tuple[int, str, bool] | None:
+    """Validate a synchronous job reply and return its terminal result, if any."""
+    start = command.startswith("job start ")
     step = command.startswith("job step ")
-    if not step and command != "job cancel":
-        return None
-    errors = ERROR.findall(output)
-    if ("Operation result:" not in output and not {"CANCELLED", "OPERATION_TIMEOUT"}.intersection(errors)
-            and not (step and "done=yes" in output)):
+    if not start and not step and command != "job cancel":
         return None
 
-    terminal = one_record(output, "Operation result:",
-                          r"Operation result: token=([1-9][0-9]{0,9}) kind=(\w+) "
-                          r"elapsed=([0-9]{1,10}) ms write-attempted=(yes|no)")
-    if int(terminal[1]) > 0xFFFFFFFF or int(terminal[3]) > 0xFFFFFFFF:
-        raise CheckError("manual result token or elapsed time out of range")
+    # A delayed prompt can precede this reply. finishOperation and feed can
+    # both prompt at its end. No prompt belongs between synchronous records.
+    payload = re.sub(r"^(?:> )+", "", PROMPT.sub("", output))
+    lines = payload.split("\n", 5)
+    if len(lines) == 1 and lines[0].startswith("[E] "):
+        code, _ = manual_status(lines[0])
+        if start or code in TRANSPORT_ERRORS or (step and code in {"INVALID_PARAM", "INVALID_CONFIG", "BUSY"}):
+            return None
+        raise CheckError("missing manual terminal result and second status")
+    if start:
+        if (len(lines) != 2 or not OPERATION_START.fullmatch(lines[0])
+                or manual_status(lines[1]) != ("IN_PROGRESS", 0)):
+            raise CheckError("manual admission requires one start and one in-progress status")
+        return None
 
-    # cancelWork and pollOperation print the error before finishOperation
-    # prints the result and repeats its status. Even if both errors are lost,
-    # neither cancellation nor a zero-budget read can complete successfully.
-    if errors or command in {"job cancel", "job step 0"}:
-        lines = [line.lstrip("> ") for line in output.splitlines() if line.strip("> ")]
-        if step:
-            poll = re.fullmatch(r"Poll: budget=([0-9]{1,3}) transfers=(0|[1-9][0-9]{0,2}) "
-                                r"done=yes next=([0-9]{1,10}) ms", lines.pop(0))
-            if (not poll or poll[1] != command.removeprefix("job step ") or int(poll[3]) > 0xFFFFFFFF
-                    or not int(poll[2]) <= int(poll[1]) <= 255):
-                raise CheckError("missing or inconsistent terminal poll record")
-        if len(lines) != 3 or lines[1] != terminal[0]:
-            raise CheckError("manual terminal reply requires a result between two statuses")
-        status = r"\[E\] (\w+) detail=(-?[0-9]{1,10})(?:: .+)?"
-        first, last = re.fullmatch(status, lines[0]), re.fullmatch(status, lines[2])
-        if (not first or not last or first.groups() != last.groups() or errors != [first[1]] * 2
-                or not -0x80000000 <= int(first[2]) <= 0x7FFFFFFF or "[I]" in output or "[FAIL]" in output):
-            raise CheckError("malformed or inconsistent manual terminal statuses")
+    if step:
+        poll = re.fullmatch(r"Poll: budget=([0-9]{1,3}) transfers=(0|[1-9][0-9]{0,2}) "
+                            r"done=(yes|no) next=([0-9]{1,10}) ms", lines.pop(0))
+        if (not poll or poll[1] != command.removeprefix("job step ") or int(poll[4]) > 0xFFFFFFFF
+                or not int(poll[2]) <= int(poll[1]) <= 255):
+            raise CheckError("missing or inconsistent manual poll record")
+        if poll[3] == "no":
+            # An idle device has no result to consume and reports an error.
+            if len(lines) != 1 or manual_status(lines[0]) not in {("IN_PROGRESS", 0), ("RESULT_NOT_AVAILABLE", 0)}:
+                raise CheckError("inconsistent nonterminal poll status")
+            return None
+
+    # cancelWork and pollOperation print the status before finishOperation
+    # prints the result and repeats its status. A successful read adds a sample.
+    if len(lines) == 4 and not ERROR.search(output) and lines[3].startswith("Result sample: "):
+        lines.pop()
+    if len(lines) != 3:
+        raise CheckError("manual terminal reply requires a result between two statuses")
+    terminal = OPERATION_RESULT.fullmatch(lines[1])
+    if not terminal or int(terminal[1]) > 0xFFFFFFFF or int(terminal[3]) > 0xFFFFFFFF:
+        raise CheckError("malformed manual operation result")
+    status = manual_status(lines[0])
+    if status != manual_status(lines[2]):
+        raise CheckError("inconsistent manual terminal statuses")
+    code, _ = status
+    if code == "IN_PROGRESS" or (code == "OK" and command in {"job cancel", "job step 0"}):
+        raise CheckError("invalid manual terminal status")
+    if (step and code == "CANCELLED") or (not step and code == "OPERATION_TIMEOUT"):
+        raise CheckError("manual terminal status contradicts the command")
     return int(terminal[1]), terminal[2], terminal[4] == "yes"
 
 
@@ -404,7 +450,7 @@ def expected_error(result: Result, allowed: set[str]) -> bool:
             or RESTART.search(output) or not response_complete(result.command, output)):
         return False
     try:
-        terminal = manual_terminal(result.command, output)
+        terminal = manual_reply(result.command, output)
     except CheckError:
         return False
     errors = ERROR.findall(output)
@@ -663,28 +709,25 @@ class SerialSession:
         self.manual_pending = command.startswith("job start ")
 
     def check_operation(self, command: str, output: str, outcome: str, expected_write: bool | None):
-        manual_start = command.startswith("job start ")
-        if manual_start or is_operation(command):
-            output = clean(output)
-            if outcome == "FAIL" and "Operation started:" not in output:
-                return  # Rejection before admission.
-            if manual_start and (outcome != "PASS" or "Operation result:" in output):
-                raise CheckError("manual job start included a failure or premature result")
-            # An admitted automatic job consumes a token even if its I2C operation fails.
-            self.record_admission(command, output)
+        if is_operation(command):
+            if outcome == "PASS" or "Operation started:" in clean(output):
+                self.record_admission(command, output)
         elif command in {"selftest full", "stop"}:
             # Each configuration case and the final restore can admit a job.
             # Their completion is reported in the diagnostic summary.
             for line in clean(output).splitlines():
-                if line.lstrip("> ").startswith("Operation started:"):
+                if "Operation started:" in line:
                     self.record_admission("configure", line)
             if command == "stop":
                 self.manual_pending = False
-        elif command == "job cancel" or command.startswith("job step "):
-            terminal = manual_terminal(command, clean(output))
+        elif command == "job cancel" or command.startswith(("job start ", "job step ")):
+            terminal = manual_reply(command, clean(output))
+            if command.startswith("job start "):
+                if outcome == "PASS":
+                    self.record_admission(command, output)
+                return
             if terminal is None:
-                pending_cancel = self.manual_pending and command == "job cancel"
-                if outcome == "PASS" and (expected_write is not None or pending_cancel):
+                if outcome == "PASS" and expected_write is not None:
                     raise CheckError("missing expected manual terminal result")
                 return
             token, kind, wrote = terminal
@@ -1026,7 +1069,7 @@ class Runner:
     def expect_error(self, command: str, allowed: set[str], *, expected_write: bool | None = None):
         result = self.session.command(command, expected_write=expected_write)
         if expected_error(result, allowed):
-            result.outcome, result.reason = "PASS", "expected rejected operation: " + ERROR.search(clean(result.output))[1]
+            result.outcome, result.reason = "PASS", "expected status " + ERROR.search(clean(result.output))[1]
         elif result.outcome == "PASS":
             result.outcome, result.reason = "FAIL", "operation unexpectedly succeeded"
         self.record(result)

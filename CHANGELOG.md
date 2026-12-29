@@ -30,6 +30,8 @@ All notable changes are documented here. The format follows
 
 - Require two matching errors, a result for the pending job and the expected
   write flag before the HIL owner suite accepts cancellation or deadline expiry.
+  Reject merged records, duplicate polls and contradictory progress statuses
+  before sending further commands.
 - Require strictly increasing HIL operation tokens across automatic and manual
   jobs while allowing the soak acquisition clock to wrap.
 - Stop recompiling the Arduino framework on every PlatformIO build:

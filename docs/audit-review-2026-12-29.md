@@ -42,6 +42,15 @@ The runner now rejects the ambiguous start. Configuration jobs announced
 by the full self-test and its restoration also advance the session token,
 so a later command cannot reuse the last configuration token.
 
+A follow-up review of `2d81ddf` reproduced owner passes with a contradictory
+`OK` at admission or during an unfinished poll, a duplicate poll and two
+records merged onto one line. A damaged cancellation code could also let
+cleanup proceed without a result. The runner now checks record boundaries
+and progress before accepting the reply. It checks automatic results even
+on device failure and tracks the CLI's `begin`, `init` and `request` commands
+in the same token sequence. A valid rejection or an idle poll still reports
+the device error without losing framing.
+
 ## Original runner findings
 
 ### 1. The owner suite accepted incomplete cancellation and timeout replies
@@ -94,8 +103,8 @@ reuse by the driver.
 ## December 25 functional review
 
 The [December report](functional-audit-2026-12-25.md) listed **zero
-confirmed defects**. Its recommendation against changes needs to be
-revisited for the two runner cases above. Only the audit and repository
+confirmed defects**. The two runner cases above warranted corrections
+after that review. Only the audit and repository
 guidance changed from `477b08f` to `9cd8afe`.
 
 | Claim or area | Verdict and evidence |
@@ -253,7 +262,7 @@ contracts. The five detection, help and long-run items correspond to
 
 | Item | Disposition and evidence |
 | --- | --- |
-| Owner scheduling | Implemented. Manual job steps and adapter counters expose the zero, one and two transfer cases. See the terminal reply limitation above. |
+| Owner scheduling | Implemented. Manual job steps and adapter counters expose the zero, one and two transfer cases. The resolution above covers terminal replies. |
 | Configuration trust | Fixed diagnostic reporting. `observedStatus` and the snapshot checks prevent a readable but untrusted profile from passing the live diagnostic. |
 | Strict command admission | Implemented for the tested inputs. `Runner.negative` compares settings, health, operation state and transfer counts around its rejection matrix. |
 | Reproducible reports | Native IDF provenance gap addressed by `BuildIdentity.cmake` and `idf_component_contract`. A host checkout alone cannot identify flashed firmware. |

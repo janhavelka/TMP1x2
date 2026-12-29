@@ -192,6 +192,12 @@ sequence even if it later fails. The sequence includes configuration jobs
 announced during `selftest full` and restoration. Soak acquisition timestamps
 can still wrap.
 
+For individual operations, the start record must be followed by one
+`IN_PROGRESS` status. Each poll of an active job with `done=no` must also
+report `IN_PROGRESS` once. A rejected manual command returns one error.
+Keep each record on its own line. A prompt between the records of a
+synchronous manual reply makes the evidence ambiguous.
+
 The `owner` suite requires two matching error records, including numeric
 detail, around exactly one result with the admitted token and kind, elapsed
 milliseconds and the expected write flag. The job must still be pending.
