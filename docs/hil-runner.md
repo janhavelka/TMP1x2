@@ -184,14 +184,29 @@ and available during ongoing jobs. Pending non-prompt data, wrong or repeated
 markers, or data after a marker invalidate framing. This requires exclusive CLI
 ownership; it is not a reconnect or automatic retry protocol.
 
-Operations must return the expected kind and a matching, advancing nonzero token.
-**Known verification gap.** Before accepting an `owner` PASS, inspect the
-transcript for the first `job cancel` and the expired read's `job step 0`.
-Each must show the expected error twice with one matching operation result
-between them. Check for `CANCELLED` with `SHUTDOWN` and `OPERATION_TIMEOUT`
-with `READ`. Treat missing evidence or a decreasing token within the same
-session as inconclusive. The [December review](audit-review-2026-12-29.md)
-shows which incomplete replies the runner accepts.
+Automatic operations and manual `job start` commands share one token sequence
+per serial session. Each admission must have the expected kind and a token in
+`1..0xFFFFFFFF` greater than the previous one. Gaps are allowed. A rejected
+command consumes no token. An admitted operation keeps its place in the
+sequence even if it later fails. The sequence includes configuration jobs
+announced during `selftest full` and restoration. Soak acquisition timestamps
+can still wrap.
+
+The `owner` suite requires two matching error records, including numeric
+detail, around exactly one result with the admitted token and kind, elapsed
+milliseconds and the expected write flag. The job must still be pending.
+
+| Action | Error | Kind | `write-attempted` |
+| --- | --- | --- | --- |
+| Cancel after the zero- and one-transfer polls | `CANCELLED` | `SHUTDOWN` | `no` |
+| Cancel after the two-transfer poll | `CANCELLED` | `SHUTDOWN` | `yes` |
+| Poll the expired 1 ms read with `job step 0` | `OPERATION_TIMEOUT` | `READ` | `no` |
+
+The expired poll must also begin with one `Poll: budget=0 transfers=0
+done=yes next=<milliseconds> ms` record. A fresh marker alone cannot prove
+these records arrived. Ambiguous evidence makes the command INCONCLUSIVE
+and blocks further writes, including cleanup. The report retains the baseline
+and reply. Unverified required restoration makes the overall report FAIL.
 
 Diagnostics need every named check exactly once and matching totals; only the
 physical ALERT GPIO check may be skipped in selfcheck. Duplicate or malformed
@@ -320,13 +335,16 @@ python tools/test_hil_tmp1x2_runner.py
 cmake -S . -B build -DTMP1X2_BUILD_TESTS=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-python tools/test_hil_tmp1x2_runner.py --cli-fixture build/tmp1x2_cli_tests.exe
+$fixture = (Resolve-Path -LiteralPath 'build/tmp1x2_cli_tests.exe').Path
+python tools/test_hil_tmp1x2_runner.py --cli-fixture "$fixture"
 ```
 
 The native fixture reuses the existing CLI register model. It validates actual
 shared CLI output, detection and negative/register/owner suites, reordered suites, cancellation after a write, retained
 shutdown one-shots, quiet stress, a short soak and restoration. Two complete
-campaigns reuse one running CLI process with separate evidence files. Fake-clock tests
+campaigns reuse one running CLI process with separate evidence files. The
+[owner regression tests](audit-review-2026-12-29.md) also remove result
+records and change write flags while preserving the marker exchange. Fake-clock tests
 cover thousands of complete batches with bounded retained results, first-failure
 termination, stale/duplicate/late responses, checkpoint failures, hidden thermal
 excursions, console loss and interrupted durations. These do not emulate board electrical behavior

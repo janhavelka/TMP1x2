@@ -177,8 +177,8 @@ own license; the independent driver and example code are MIT-licensed.
 
 See [validation results](docs/validation.md) for the checks actually run and
 [hardware validation](docs/hardware-validation.md) for the physical test procedure.
-The [finding-by-finding review](docs/audit-review-2026-12-29.md) separates
-resolved defects from open issues in the serial test runner.
+The [finding-by-finding review](docs/audit-review-2026-12-29.md) records
+the original results and how the two serial test runner fixes were verified.
 The [2026-09-26 audit](docs/audit-2026-09-26.md) records sibling-library parity,
 confirmed defects, fixes and remaining design differences.
 The [code organization guide](docs/code-structure.md) maps implementation files

@@ -5,14 +5,46 @@ at `9cd8afe`.** The review covers 30 findings in the dated tables, eight
 September follow-up items, the December conclusion and the separate
 library comparison. Rows follow the order of each original list.
 
-Two **new findings** concern the Python hardware-in-the-loop (HIL) runner.
-The first can produce a false pass today. The second concerns a token
-sequence the driver cannot emit. Neither demonstrates a sensor failure.
-Physical qualification remains [open](hardware-validation.md).
+The review identified two issues in the Python hardware-in-the-loop (HIL)
+runner. Both are now fixed. Physical qualification remains
+[open](hardware-validation.md).
 
-## What remains open
+## Resolution on 2026-12-29
 
-### 1. The owner suite accepts incomplete cancellation and timeout replies
+The new `ParserTests` cases reproduced both findings on the original runner
+at `eca7cec8dd47c74f65765eba1d861a2692db95db`. The table below preserves
+the original observations. The [runner guide](hil-runner.md) describes the
+checks now enforced.
+
+1. **Manual results.** `test_manual_terminal_error_requires_its_two_status_records_and_one_result`
+   showed that a lone cancellation or timeout error could pass.
+   `test_real_cli_owner_requires_complete_manual_results` reproduced both
+   false passes through the compiled CLI, owner suite and report. The old
+   runner also accepted a false write flag on the first cancellation and
+   expired poll. Now either truncated reply or a wrong flag on any of the
+   three actions makes the command and suite INCONCLUSIVE. The runner keeps
+   the baseline and reply, sends no further commands and reports FAIL because
+   required restoration is unverified. The unchanged control passes with
+   verified restoration. All runs used the native model with `hardware_run=false`.
+2. **Token ordering.** `test_operation_tokens_strictly_increase_without_wrap`
+   showed that the original runner rejected a jump from `1` to `0xFFFFFFFF`
+   and accepted the reverse. It now permits the forward jump and rejects
+   wrap, reuse, regression and out-of-range values across manual and automatic
+   admissions. `test_device_failure_still_consumes_its_admission_token` also
+   reproduced reuse after an I2C failure. The runner now counts admitted
+   operations even when they fail. A rejected command leaves the previous
+   identity intact. Soak tests still accept clock wrap and reject stale
+   acquisition times.
+
+Review also exposed two ways to reuse evidence. A manual start carrying
+an unexpected result could be followed by a second completion of that job.
+The runner now rejects the ambiguous start. Configuration jobs announced
+by the full self-test and its restoration also advance the session token,
+so a later command cannot reuse the last configuration token.
+
+## Original runner findings
+
+### 1. The owner suite accepted incomplete cancellation and timeout replies
 
 **Confirmed false pass.** The [runner contract](hil-runner.md) requires the
 result to identify the admitted operation. In the native CLI fixture a
@@ -34,9 +66,9 @@ and cleanup, unchanged.
 | `job step 0` after the 1 ms read deadline | `OPERATION_TIMEOUT` | Inconclusive | PASS |
 | Both of those replies | One error per reply | Inconclusive | PASS |
 
-With just the result removed and **both** errors retained, the parser
-rejects the reply. A result bearing a different token is also rejected.
-The post-write cancellation additionally checks `write-attempted=yes`.
+With just the result removed and **both** errors retained, the original
+parser rejected the reply. It also rejected a result bearing a different
+token. The post-write cancellation already checked `write-attempted=yes`.
 
 In the [runner](https://github.com/janhavelka/TMP1x2/blob/477b08f466b3b233765d5ad35ef741638ed6879f/tools/hil_tmp1x2_runner.py),
 `SerialSession.command` checks identity only when it sees a result
@@ -44,15 +76,14 @@ In the [runner](https://github.com/janhavelka/TMP1x2/blob/477b08f466b3b233765d5a
 `Runner.expect_error` turns it into a pass (962–971). The affected calls
 are in `Runner.owner` (1023 and 1044).
 
-Require both matching statuses around one matching result for these
-terminal actions. A single error is still sufficient for a rejected
-command such as `job step 256`, which never completes a job. Until then,
-check the transcript before accepting those two results.
+The missing check concerned terminal actions. A single error is still
+sufficient for a rejected command such as `job step 256`, which never
+completes a job.
 
-### 2. The runner permits operation tokens to wrap
+### 2. The runner permitted operation tokens to wrap
 
 **Verifier mismatch, low impact.** The runner test
-`test_operation_tokens_advance_and_allow_uint32_wrap` accepts
+`test_operation_tokens_advance_and_allow_uint32_wrap` accepted
 `0xFFFFFFFF` followed by `1`. The [owner contract](owner-operations.md)
 and `TMP1x2::admit` reject further admissions at exhaustion. The token
 counter survives unbind. Within one uninterrupted instance, reject a
@@ -239,7 +270,7 @@ The seven Python runner items correspond to `4466fff`.
 | Item | Disposition and evidence |
 | --- | --- |
 | Correlated serial responses | Implemented with a fresh `hilmark` and prompt. Marker checks establish framing. They cannot guarantee complete operation content. |
-| Exactly one evidence record | Overstated for manual terminal errors. The runner checks uniqueness for many named records, yet accepts the missing results reproduced above. |
+| Exactly one evidence record | Overstated for manual terminal errors at the reviewed revision. The runner checked uniqueness for many named records but accepted the missing results reproduced above. |
 | Deadline enforcement | Supported by the delayed response and logging tests. `SerialSession.command` checks time around serial I/O and retains late bytes. |
 | Measurements across batches | Supported. `Runner.soak` checks batch extrema and mean plus advancing acquisition times. An acquisition timestamp is not a continuous conversion counter. |
 | Recoverable evidence | Supported. `checkpoint` saves the baseline before suite mutations. `build_report` records start and end host identity separately from firmware. |

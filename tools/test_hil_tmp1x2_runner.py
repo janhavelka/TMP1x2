@@ -189,7 +189,8 @@ class ProcessSerial:
 class SoakSession:
     """Deterministic command durations and real parser use without UART or sleep."""
     def __init__(self, failure_batch=None, interrupt_batch=None, console_loss_batch=None,
-                 temperature_failure_batch=None, stale_sample_batch=None, stalled_health_batch=None):
+                 temperature_failure_batch=None, stale_sample_batch=None, stalled_health_batch=None,
+                 sample_start=200):
         self.now = 0.0
         self.batches = 0
         self.logged_bytes = 0
@@ -199,6 +200,7 @@ class SoakSession:
         self.console_loss_batch = console_loss_batch
         self.temperature_failure_batch = temperature_failure_batch
         self.stale_sample_batch = stale_sample_batch
+        self.sample_start = sample_start
         self.stalled_health_batch = stalled_health_batch
         self.restarted = False
         self.framing_lost = False
@@ -229,7 +231,8 @@ class SoakSession:
             if self.batches == self.interrupt_batch:
                 raise KeyboardInterrupt()
             sample_batch = self.batches - int(self.batches == self.stale_sample_batch)
-            output = SAMPLE.replace("timestamp=200", f"timestamp={200 + sample_batch * 1000}")
+            timestamp = (self.sample_start + sample_batch * 1000) & 0xFFFFFFFF
+            output = SAMPLE.replace("timestamp=200", f"timestamp={timestamp}")
         elif command == "health":
             output = HEALTH.replace("ok=20", f"ok={self.health_successes}")
         elif command == "console":
@@ -300,20 +303,40 @@ class ParserTests(unittest.TestCase):
                 self.assertNotEqual("PASS", hil.classify("recover", output)[0])
         self.assertEqual("PASS", hil.classify("recover", good)[0])
 
-    def test_operation_tokens_advance_and_allow_uint32_wrap(self):
-        for tokens, expected in (((5, 5), ("PASS", "INCONCLUSIVE")),
-                                 ((5, 4), ("PASS", "INCONCLUSIVE")),
-                                 ((5, 6), ("PASS", "PASS")),
-                                 ((0xFFFFFFFF, 1), ("PASS", "PASS"))):
-            with self.subTest(tokens=tokens):
-                serial = FakeSerial(*(operation(token=token, kind="RECOVER").encode() for token in tokens))
-                session = hil.SerialSession(serial, 1, 2, Clock())
-                results = [session.command("recover"), session.command("recover")]
-                self.assertEqual(expected, tuple(result.outcome for result in results))
-                if expected[-1] != "PASS":
-                    before = serial.written
-                    self.assertEqual("INCONCLUSIVE", session.command("stop").outcome)
-                    self.assertEqual(before, serial.written)
+    def test_operation_tokens_strictly_increase_without_wrap(self):
+        manual = "job start shutdown 5000"
+
+        def reply(command, token):
+            if command == manual:
+                return operation(token, kind="SHUTDOWN").split("Operation result:")[0].encode()
+            return operation(token, kind="RECOVER").encode()
+
+        for first, second in (("recover", "recover"), ("recover", manual), (manual, "recover"), (manual, manual)):
+            for previous, current, expected in (
+                    (5, 6, "PASS"), (5, 20, "PASS"), (1, 0xFFFFFFFF, "PASS"),
+                    (5, 5, "INCONCLUSIVE"), (5, 4, "INCONCLUSIVE"), (0xFFFFFFFF, 1, "INCONCLUSIVE"),
+                    (5, 0, "INCONCLUSIVE"), (5, 0x100000000, "INCONCLUSIVE")):
+                with self.subTest(first=first, second=second, previous=previous, current=current):
+                    replies = [reply(first, previous)]
+                    if first == manual:
+                        status = b"[E] CANCELLED detail=0\n"
+                        result = f"Operation result: token={previous} kind=SHUTDOWN elapsed=25 ms write-attempted=no\n"
+                        replies.append(status + result.encode() + status + b"> > ")
+                    serial = FakeSerial(*replies, reply(second, current))
+                    session = hil.SerialSession(serial, 1, 2, Clock())
+                    self.assertEqual("PASS", session.command(first).outcome)
+                    if first == manual:
+                        self.assertTrue(hil.expected_error(session.command("job cancel"), {"CANCELLED"}))
+                    identity = session.last_operation_token, session.last_operation_kind
+                    self.assertEqual(expected, session.command(second).outcome)
+                    if expected == "PASS":
+                        self.assertEqual(current, session.last_operation_token)
+                    else:
+                        self.assertEqual(identity, (session.last_operation_token, session.last_operation_kind))
+                        self.assertTrue(session.framing_lost)
+                        before = serial.written
+                        self.assertEqual("INCONCLUSIVE", session.command("stop").outcome)
+                        self.assertEqual(before, serial.written)
 
     def test_manual_job_admission_cannot_reuse_an_operation_token(self):
         admission = operation(token=6, kind="SHUTDOWN").split("Operation result:")[0].encode()
@@ -322,6 +345,70 @@ class ParserTests(unittest.TestCase):
         self.assertEqual("PASS", session.command("job start shutdown 5000").outcome)
         self.assertEqual("INCONCLUSIVE", session.command("recover").outcome)
         self.assertTrue(session.framing_lost)
+
+    def test_full_test_admissions_share_the_session_token_sequence(self):
+        def full(second):
+            starts = "".join(operation(token).splitlines()[0] + "\n" for token in (6, second))
+            return (starts + diagnostic("selftest full")).encode()
+
+        session = hil.SerialSession(FakeSerial(full(6)), 1, 2, Clock())
+        self.assertEqual("INCONCLUSIVE", session.command("selftest full").outcome)
+        self.assertTrue(session.framing_lost)
+        for token, expected in ((7, "INCONCLUSIVE"), (8, "PASS")):
+            with self.subTest(token=token):
+                serial = FakeSerial(full(7), operation(token, kind="RECOVER").encode())
+                session = hil.SerialSession(serial, 1, 2, Clock())
+                self.assertEqual("PASS", session.command("selftest full").outcome)
+                self.assertEqual((7, "CONFIGURE"), (session.last_operation_token, session.last_operation_kind))
+                self.assertEqual(expected, session.command("recover").outcome)
+
+    def test_device_failure_still_consumes_its_admission_token(self):
+        serial = FakeSerial(*(operation(token, status, "RECOVER").encode()
+                              for token, status in ((5, "OK"), (6, "I2C_ERROR"), (6, "OK"))))
+        session = hil.SerialSession(serial, 1, 2, Clock())
+        self.assertEqual("PASS", session.command("recover").outcome)
+        self.assertEqual("FAIL", session.command("recover").outcome)
+        self.assertEqual(6, session.last_operation_token)
+        self.assertEqual("INCONCLUSIVE", session.command("recover").outcome)
+        self.assertTrue(session.framing_lost)
+
+    def test_ambiguous_manual_admission_keeps_prior_identity(self):
+        complete = operation(6, kind="SHUTDOWN")
+        conflict = complete.split("> ")[0] + "[E] INVALID_PARAM detail=0\n> "
+        for reply in (conflict, complete):
+            with self.subTest(reply=reply):
+                serial = FakeSerial(operation(5, kind="RECOVER").encode(), reply.encode())
+                session = hil.SerialSession(serial, 1, 2, Clock())
+                self.assertEqual("PASS", session.command("recover").outcome)
+                self.assertEqual("INCONCLUSIVE", session.command("job start shutdown 5000").outcome)
+                self.assertEqual((5, "RECOVER"), (session.last_operation_token, session.last_operation_kind))
+                self.assertTrue(session.framing_lost)
+
+    def test_manual_poll_transport_error_remains_a_failure(self):
+        admission = operation(6, kind="READ").split("Operation result:")[0].encode()
+        poll = b"Poll: budget=1 transfers=1 done=yes next=42 ms\n"
+        status = b"[E] I2C_ERROR detail=-1\n"
+        terminal = b"Operation result: token=6 kind=READ elapsed=42 ms write-attempted=no\n"
+        serial = FakeSerial(admission, poll + status + terminal + status + b"> > ")
+        session = hil.SerialSession(serial, 1, 2, Clock())
+        self.assertEqual("PASS", session.command("job start read 5000").outcome)
+        result = session.command("job step 1")
+        self.assertEqual(("FAIL", "I2C_ERROR"), (result.outcome, result.reason))
+        self.assertFalse(session.framing_lost)
+
+    def test_rejected_commands_preserve_admission_and_single_error_semantics(self):
+        admission = operation(6, kind="SHUTDOWN").split("Operation result:")[0].encode()
+        errors = (("job step 256", "INVALID_PARAM"), ("job start read 0", "INVALID_PARAM"),
+                  ("probe", "DEVICE_NOT_FOUND"), ("tryread", "MEASUREMENT_NOT_READY"))
+        serial = FakeSerial(admission, *(f"[E] {code} detail=0\n> ".encode() for _, code in errors))
+        session = hil.SerialSession(serial, 1, 2, Clock())
+        self.assertEqual("PASS", session.command("job start shutdown 5000").outcome)
+        for command, code in errors:
+            with self.subTest(command=command):
+                result = session.command(command)
+                self.assertTrue(hil.expected_error(result, {code}), result)
+                self.assertEqual((6, "SHUTDOWN"), (session.last_operation_token, session.last_operation_kind))
+                self.assertFalse(session.framing_lost)
 
     def test_manual_terminal_must_match_the_admitted_token_and_kind(self):
         admission = operation(token=6, kind="SHUTDOWN").split("Operation result:")[0].encode()
@@ -338,6 +425,24 @@ class ParserTests(unittest.TestCase):
                 before = serial.written
                 self.assertEqual("INCONCLUSIVE", session.command("recover").outcome)
                 self.assertEqual(before, serial.written)
+
+    def test_manual_terminal_requires_an_unconsumed_manual_admission(self):
+        complete = operation(6, kind="SHUTDOWN").encode()
+        admission = complete.split(b"Operation result:")[0]
+        status = b"[E] CANCELLED detail=0\n"
+        terminal = b"Operation result: token=6 kind=SHUTDOWN elapsed=25 ms write-attempted=no\n"
+        cancel = status + terminal + status + b"> > "
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                serial = FakeSerial(complete, cancel) if automatic else FakeSerial(admission, cancel, cancel)
+                session = hil.SerialSession(serial, 1, 2, Clock())
+                if automatic:
+                    self.assertEqual("PASS", session.command("shutdown").outcome)
+                else:
+                    self.assertEqual("PASS", session.command("job start shutdown 5000").outcome)
+                    self.assertTrue(hil.expected_error(session.command("job cancel"), {"CANCELLED"}))
+                self.assertEqual("INCONCLUSIVE", session.command("job cancel").outcome)
+                self.assertTrue(session.framing_lost)
 
     def test_expected_error_rejects_mixed_or_duplicate_status_records(self):
         for payload in ("[E] INVALID_PARAM detail=0\n[I] OK detail=0\n> ",
@@ -381,19 +486,71 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(["verify"], serial.commands)
 
     def test_manual_terminal_error_requires_its_two_status_records_and_one_result(self):
-        for command, code, prefix in (("job cancel", "CANCELLED", ""),
-                                      ("job step 0", "OPERATION_TIMEOUT", "Poll: budget=0 transfers=0 done=yes next=200 ms\n")):
+        poll = "Poll: budget=0 transfers=0 done=yes next=200 ms\n"
+        for command, code, kind, prefix in (("job cancel", "CANCELLED", "SHUTDOWN", ""),
+                                            ("job step 0", "OPERATION_TIMEOUT", "READ", poll)):
             status = f"[E] {code} detail=0: Owner operation ended\n"
-            terminal = "Operation result: token=6 kind=SHUTDOWN elapsed=200 ms write-attempted=no\n"
+            terminal = f"Operation result: token=6 kind={kind} elapsed=200 ms write-attempted=no\n"
             output = prefix + status + terminal + status + "> > "
             result = hil.Result(command, command, "FAIL", code, output)
-            with self.subTest(command=command):
-                self.assertTrue(hil.expected_error(result, {code}))
-                for changed in (output.replace(terminal, terminal + terminal),
-                                output.replace(terminal, ""), output.replace(terminal, "Operation result: malformed\n"),
-                                output.replace(terminal, terminal + status), output.replace(status, "[I] OK detail=0\n", 1)):
+            self.assertTrue(hil.expected_error(result, {code}))
+            malformed = [
+                prefix + status + "> ", prefix + terminal + "> ", prefix + terminal + status + "> ",
+                prefix + status + terminal + "> ", prefix + terminal + status + status + "> ",
+                output.replace(terminal, ""), output.replace(terminal, terminal * 2),
+                output.replace(terminal, "Operation result: malformed\n"),
+                output.replace(terminal, terminal + status), output.replace(status, "[I] OK detail=0\n", 1),
+                output.replace("detail=0", "detail=1", 1), output.replace("detail=0", "detail=oops"),
+                output.replace("elapsed=200", "elapsed=unknown"), output.replace("write-attempted=no", ""),
+                output.replace("write-attempted=no", "write-attempted=no bogus"),
+                output.replace("token=6", "token=0"), output.replace(code, "I2C_ERROR", 1),
+                "[FAIL] diagnostic\n" + output, "Rebooting...\n" + output,
+            ]
+            if prefix:
+                malformed.extend((status + "> ", output.removeprefix(poll), poll + output,
+                                  output.replace("budget=0", "budget=1"), output.replace("transfers=0", "transfers=1"),
+                                  output.replace("done=yes", "done=no"), output.replace("next=200", "next=unknown"),
+                                  status + poll + terminal + status + "> "))
+            for changed in malformed:
+                with self.subTest(command=command, changed=changed):
                     result.output = changed
                     self.assertFalse(hil.expected_error(result, {code}))
+
+    def test_manual_session_accepts_fragmented_colored_replies_and_rejects_bad_evidence(self):
+        poll = "Poll: budget=0 transfers=0 done=yes next=42 ms\r\n"
+        for command, code, kind, prefix in (("job cancel", "CANCELLED", "SHUTDOWN", ""),
+                                            ("job step 0", "OPERATION_TIMEOUT", "READ", poll)):
+            start = f"job start {kind.lower()} 5000"
+            admission = operation(6, kind=kind).split("Operation result:")[0].encode()
+            status = f"\x1b[31m[E]\x1b[0m {code} detail=0: custom message\r\n"
+            result = f"Operation result: token=6 kind={kind} elapsed=42 ms write-attempted=no\r\n"
+            good = prefix + status + result + status + "> > "
+            serial = FakeSerial(admission, *(good[i:i + 7].encode() for i in range(0, len(good), 7)))
+            session = hil.SerialSession(serial, 3, 8, Clock())
+            self.assertEqual("PASS", session.command(start).outcome)
+            self.assertTrue(hil.expected_error(session.command(command), {code}))
+            self.assertFalse(session.framing_lost)
+            bad = [prefix + status + "> ", good.replace(status, ""), good.replace(status, "", 1),
+                   prefix + status + result + "> ",
+                   good.replace(result, ""), good.replace(result, result * 2), good.replace("token=6", "token=7"),
+                   good.replace(f"kind={kind}", "kind=RECOVER"), good.replace("elapsed=42", "elapsed=bad")]
+            if prefix:
+                bad.extend((good.removeprefix(poll), good.replace("done=yes", "done=no")))
+            else:
+                bad.append("[I] OK detail=0\n> ")
+            for reply in bad:
+                with self.subTest(command=command, reply=reply):
+                    serial = FakeSerial(admission, reply.encode())
+                    session = hil.SerialSession(serial, 1, 2, Clock())
+                    self.assertEqual("PASS", session.command(start).outcome)
+                    rejected = session.command(command)
+                    self.assertEqual("INCONCLUSIVE", rejected.outcome)
+                    self.assertEqual(reply, rejected.output)
+                    self.assertFalse(hil.expected_error(rejected, {code}))
+                    self.assertTrue(session.framing_lost)
+                    before = serial.written
+                    self.assertEqual("INCONCLUSIVE", session.command("stop").outcome)
+                    self.assertEqual(before, serial.written)
 
     def test_fresh_marker_is_required_and_kept_only_in_live_transcript(self):
         stream = io.BytesIO()
@@ -1020,6 +1177,17 @@ class ParserTests(unittest.TestCase):
         saturated = CONSOLE.replace("dropped=0", "dropped=4294967295")
         self.assertEqual("INCONCLUSIVE", hil.check_console(saturated, hil.parse_console(saturated))[0])
 
+    def test_soak_accepts_wrapping_acquisition_timestamps(self):
+        # The first acquisition is just before wrap and the second just after.
+        session = SoakSession(sample_start=0xFFFFFFFF - 1500)
+        args = hil.parse_args(["--dry-run", "--soak-seconds", "3"])
+        runner = hil.Runner(session, args, clock=lambda: session.now)
+        runner.console_baseline = hil.parse_console(CONSOLE)
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.soak()
+        self.assertEqual("PASS", runner.soak_summary["outcome"])
+        self.assertEqual(3, session.batches)
+
     def test_long_soak_aggregates_without_per_pass_result_growth(self):
         session = SoakSession()
         args = hil.parse_args(["--dry-run", "--soak-seconds", "12000", "--soak-batch-count", "2"])
@@ -1096,8 +1264,13 @@ class ParserTests(unittest.TestCase):
     def test_stop_waits_for_first_cancellation_restoration(self):
         output = "Configuration test cancelled; scheduling restoration of the captured profile.\n> "
         self.assertFalse(hil.response_complete("stop", output))
+        output += operation(6).splitlines()[0] + "\n"
         output += "Diagnostic summary: cancelled pass=1 fail=0 skip=0\nBaseline restoration: verified\n> "
         self.assertTrue(hil.response_complete("stop", output))
+        serial = FakeSerial(output.encode(), operation(6, kind="RECOVER").encode())
+        session = hil.SerialSession(serial, 1, 2, Clock())
+        self.assertEqual("PASS", session.command("stop").outcome)
+        self.assertEqual("INCONCLUSIVE", session.command("recover").outcome)
 
     def test_cleanup_accepts_expected_cancelled_but_not_other_error(self):
         output = "[I] OK detail=0\nOperation result: token=5 kind=CONFIGURE elapsed=0 ms write-attempted=yes\n[E] CANCELLED detail=0\n> > "
@@ -1401,6 +1574,80 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(runner.baseline, hil.parse_settings(session.command("settings").output))
         finally:
             serial.close()
+
+    @unittest.skipUnless(CLI_FIXTURE, "pass --cli-fixture PATH to validate actual shared CLI output")
+    def test_real_cli_owner_requires_complete_manual_results(self):
+        class OwnerSerial(ProcessSerial):
+            def __init__(self, target, occurrence, fault):
+                self.target, self.occurrence, self.fault = target, occurrence, fault
+                self.commands = []
+                self.pending = bytearray()
+                self.editing = False
+                self.original = None
+                super().__init__(CLI_FIXTURE)
+
+            def write(self, data):
+                if not data.startswith(b"hilmark "):
+                    command = data.decode().strip()
+                    self.commands.append(command)
+                    self.editing = command == self.target and self.commands.count(command) == self.occurrence
+                return super().write(data)
+
+            def read(self, size):
+                chunk = super().read(size)
+                if not self.editing:
+                    return chunk
+                # Both prompts are emitted by the CLI before the marker request.
+                # Buffer only this reply, even if a record or prompt spans reads.
+                self.pending.extend(chunk)
+                if not self.pending.endswith(b"> > "):
+                    return b""
+                self.editing = False
+                self.original = bytes(self.pending)
+                if self.fault == "truncate":
+                    return self.original.split(b"Operation result:", 1)[0] + b"> > "
+                flag = b"yes" if b"write-attempted=no" in self.original else b"no"
+                return re.sub(rb"write-attempted=(yes|no)", b"write-attempted=" + flag, self.original)
+
+        args = hil.parse_args(["--port", "native-model", "--model", "tmp102", "--address", "0x48", "--suite", "owner"])
+        for target, occurrence, fault in ((None, 0, None), ("job cancel", 1, "truncate"),
+                                          ("job step 0", 2, "truncate"), ("job cancel", 1, "flip"),
+                                          ("job cancel", 2, "flip"), ("job step 0", 2, "flip")):
+            with (self.subTest(target=target, occurrence=occurrence, fault=fault),
+                  contextlib.closing(OwnerSerial(target, occurrence, fault)) as serial):
+                session = hil.SerialSession(serial, 3, 8)
+                runner = hil.Runner(session, args)
+                session.capture_boot(0.25)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    runner.run()
+                report = hil.build_report(runner)
+                self.assertFalse(report["hardware_run"])
+                entry = next(item["output"] for item in report["results"] if item["command"] == "settings")
+                self.assertEqual(hil.parse_settings(entry), report["baseline"])
+                suite = report["suites"][0]["outcome"]
+                if not fault:
+                    self.assertEqual(("PASS", "PASS", "verified"), (suite, report["outcome"], report["restoration"]))
+                    cancels = [item["output"] for item in report["results"] if item["command"] == "job cancel"]
+                    self.assertIn("write-attempted=no", cancels[0])
+                    self.assertIn("write-attempted=yes", cancels[1])
+                    continue
+                self.assertIsNotNone(serial.original)
+                self.assertIn(b"Operation result:", serial.original)
+                result = [item for item in report["results"] if item["command"] == target][occurrence - 1]
+                self.assertNotEqual(serial.original.decode(), result["output"])
+                self.assertNotEqual("PASS", suite, report["outcome"])
+                self.assertNotEqual("PASS", report["outcome"])
+                self.assertEqual("INCONCLUSIVE", result["outcome"])
+                self.assertTrue(session.framing_lost)
+                self.assertEqual(target, serial.commands[-1])
+                self.assertEqual("not verified", report["restoration"])
+                if fault == "truncate":
+                    code = "CANCELLED" if target == "job cancel" else "OPERATION_TIMEOUT"
+                    self.assertEqual([code], hil.ERROR.findall(hil.clean(result["output"])))
+                    self.assertNotIn("Operation result:", result["output"])
+                    self.assertRegex(result["reason"].lower(), "terminal|result|status|evidence|manual")
+                else:
+                    self.assertIn("write-attempted", result["reason"])
 
     @unittest.skipUnless(CLI_FIXTURE, "pass --cli-fixture PATH to validate actual shared CLI output")
     def test_failed_owner_suite_restores_automatic_polling_and_baseline(self):

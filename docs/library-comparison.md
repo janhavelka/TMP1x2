@@ -53,7 +53,7 @@ firmware identities.
 | Pattern | Applicable peer evidence | TMP1x2 follow-up |
 | --- | --- | --- |
 | Correlated serial responses | 24Cxx `tools/hil_runner.py`; INA228 `tools/run_i2c_hil.py`; INA3221 `tools/hil_cli_runner.py` | Unique nonce markers establish command boundaries; stale success text and unrelated prompts cannot certify the current command |
-| Exactly one evidence record | MB85RC `tools/hil_runner.py`, RV3032-C7 `tools/hil_cli_runner.py`, SSD1315 `tools/run_ssd1315_hil.py` | Check terminal, sample and state records for duplicates and contradictions. [Manual job errors can still pass without a result](audit-review-2026-12-29.md). |
+| Exactly one evidence record | MB85RC `tools/hil_runner.py`, RV3032-C7 `tools/hil_cli_runner.py`, SSD1315 `tools/run_ssd1315_hil.py` | Check terminal, sample and state records for duplicates and contradictions. [Manual cancellation and expiry require one matching result between two error records](audit-review-2026-12-29.md). |
 | Deadline enforcement | SCD41 `tools/scd41_hil_runner.py`; BME280 `tools/run_i2c_hil.py` | Recheck the remaining budget before writing and after reading; retain late output without treating it as an on-time success |
 | Measurement evidence across batches | SHT3x-main `tools/run_sht3x_hil.py`; SCD41 `tools/scd41_hil_runner.py` | Validate the batch minimum, mean and maximum against the temperature window and require acquisition timestamps to advance |
 | Recoverable run evidence | 24Cxx `tools/hil_runner.py`; BME280 `tools/run_i2c_hil.py` | Atomically checkpoint the verified baseline before mutations; record host provenance at both start and end |

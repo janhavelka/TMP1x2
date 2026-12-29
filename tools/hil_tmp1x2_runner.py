@@ -191,9 +191,9 @@ def operation_status(output: str):
 
 
 def operation_admission(command: str, output: str):
-    started = one_record(output, "Operation started:", r"Operation started: token=(\d+) kind=(\w+); job and cancel remain available\.")
+    started = one_record(output, "Operation started:", r"Operation started: token=([0-9]{1,10}) kind=(\w+); job and cancel remain available\.")
     kind = {"measure": "READ", "recover": "RECOVER", "shutdown": "SHUTDOWN",
-            "init": "INITIALIZE", "read": "READ"}.get(command.split()[0], "CONFIGURE")
+            "init": "INITIALIZE", "read": "READ"}.get(command.removeprefix("job start ").split()[0], "CONFIGURE")
     if started[2] != kind or not 0 < int(started[1]) <= 0xFFFFFFFF:
         raise CheckError("operation admission has the wrong kind or an invalid token")
     return started
@@ -350,7 +350,7 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
         if command == "config":
             one_record(output, "CONFIG=", SYNC_PATTERNS["config"] + r" mode=\w+ rate=(?:0\.25|1|4|8) Hz")
         if command.startswith("job start "):
-            operation_admission(command.split()[2], output)
+            operation_admission(command, output)
         if command == "stop":
             summary = DIAGNOSTIC.search(output)
             if summary and int(summary[3]):
@@ -360,23 +360,55 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
     return "PASS", "complete response with required checks"
 
 
+def manual_terminal(command: str, output: str) -> tuple[int, str, bool] | None:
+    """Parse a completed manual job, allowing ordinary rejections and in-progress polls."""
+    step = command.startswith("job step ")
+    if not step and command != "job cancel":
+        return None
+    errors = ERROR.findall(output)
+    if ("Operation result:" not in output and not {"CANCELLED", "OPERATION_TIMEOUT"}.intersection(errors)
+            and not (step and "done=yes" in output)):
+        return None
+
+    terminal = one_record(output, "Operation result:",
+                          r"Operation result: token=([1-9][0-9]{0,9}) kind=(\w+) "
+                          r"elapsed=([0-9]{1,10}) ms write-attempted=(yes|no)")
+    if int(terminal[1]) > 0xFFFFFFFF or int(terminal[3]) > 0xFFFFFFFF:
+        raise CheckError("manual result token or elapsed time out of range")
+
+    # cancelWork and pollOperation print the error before finishOperation
+    # prints the result and repeats its status. Even if both errors are lost,
+    # neither cancellation nor a zero-budget read can complete successfully.
+    if errors or command in {"job cancel", "job step 0"}:
+        lines = [line.lstrip("> ") for line in output.splitlines() if line.strip("> ")]
+        if step:
+            poll = re.fullmatch(r"Poll: budget=([0-9]{1,3}) transfers=(0|[1-9][0-9]{0,2}) "
+                                r"done=yes next=([0-9]{1,10}) ms", lines.pop(0))
+            if (not poll or poll[1] != command.removeprefix("job step ") or int(poll[3]) > 0xFFFFFFFF
+                    or not int(poll[2]) <= int(poll[1]) <= 255):
+                raise CheckError("missing or inconsistent terminal poll record")
+        if len(lines) != 3 or lines[1] != terminal[0]:
+            raise CheckError("manual terminal reply requires a result between two statuses")
+        status = r"\[E\] (\w+) detail=(-?[0-9]{1,10})(?:: .+)?"
+        first, last = re.fullmatch(status, lines[0]), re.fullmatch(status, lines[2])
+        if (not first or not last or first.groups() != last.groups() or errors != [first[1]] * 2
+                or not -0x80000000 <= int(first[2]) <= 0x7FFFFFFF or "[I]" in output or "[FAIL]" in output):
+            raise CheckError("malformed or inconsistent manual terminal statuses")
+    return int(terminal[1]), terminal[2], terminal[4] == "yes"
+
+
 def expected_error(result: Result, allowed: set[str]) -> bool:
     """An expected physical error must not hide another error or broken framing."""
     output = clean(result.output)
+    if (result.outcome != "FAIL" or "[FAIL]" in output or re.search(r"\[I\] OK\b", output)
+            or RESTART.search(output) or not response_complete(result.command, output)):
+        return False
+    try:
+        terminal = manual_terminal(result.command, output)
+    except CheckError:
+        return False
     errors = ERROR.findall(output)
-    valid_count = len(errors) == 1
-    if len(errors) == 2 and errors[0] == errors[1] and (result.command == "job cancel" or result.command.startswith("job step ")):
-        # Manual polling/cancellation reports its status and then the consumed
-        # terminal result's status. This is the only expected duplicate.
-        try:
-            one_record(output, "Operation result:", r"Operation result: token=[1-9]\d* kind=\w+\b.*")
-            positions = [match.start() for match in ERROR.finditer(output)]
-            valid_count = positions[0] < output.index("Operation result:") < positions[1]
-        except CheckError:
-            valid_count = False
-    return (result.outcome == "FAIL" and valid_count and set(errors) <= allowed and
-            "[FAIL]" not in output and not re.search(r"\[I\] OK\b", output) and
-            not RESTART.search(output) and response_complete(result.command, output))
+    return len(errors) == (2 if terminal else 1) and set(errors) <= allowed
 
 
 def validate_diagnostic(command: str, output: str, passed: int, skipped: int):
@@ -579,6 +611,7 @@ class SerialSession:
         self.framing_lost = False
         self.last_operation_token = None
         self.last_operation_kind = None
+        self.manual_pending = False
 
     def log(self, data: bytes):
         if self.transcript_file is not None and self.transcript_error is None:
@@ -620,7 +653,48 @@ class SerialSession:
             self.retain("=== startup ===\n" + output)
         return output
 
-    def command(self, command: str, timeout_s=None) -> Result:
+    def record_admission(self, command: str, output: str):
+        admitted = operation_admission(command, output)
+        token = int(admitted[1])
+        if self.last_operation_token is not None and token <= self.last_operation_token:
+            raise CheckError("operation token did not increase")
+        self.last_operation_token = token
+        self.last_operation_kind = admitted[2]
+        self.manual_pending = command.startswith("job start ")
+
+    def check_operation(self, command: str, output: str, outcome: str, expected_write: bool | None):
+        manual_start = command.startswith("job start ")
+        if manual_start or is_operation(command):
+            output = clean(output)
+            if outcome == "FAIL" and "Operation started:" not in output:
+                return  # Rejection before admission.
+            if manual_start and (outcome != "PASS" or "Operation result:" in output):
+                raise CheckError("manual job start included a failure or premature result")
+            # An admitted automatic job consumes a token even if its I2C operation fails.
+            self.record_admission(command, output)
+        elif command in {"selftest full", "stop"}:
+            # Each configuration case and the final restore can admit a job.
+            # Their completion is reported in the diagnostic summary.
+            for line in clean(output).splitlines():
+                if line.lstrip("> ").startswith("Operation started:"):
+                    self.record_admission("configure", line)
+            if command == "stop":
+                self.manual_pending = False
+        elif command == "job cancel" or command.startswith("job step "):
+            terminal = manual_terminal(command, clean(output))
+            if terminal is None:
+                pending_cancel = self.manual_pending and command == "job cancel"
+                if outcome == "PASS" and (expected_write is not None or pending_cancel):
+                    raise CheckError("missing expected manual terminal result")
+                return
+            token, kind, wrote = terminal
+            if not self.manual_pending or (token, kind) != (self.last_operation_token, self.last_operation_kind):
+                raise CheckError("manual terminal result does not match a pending admission")
+            if expected_write is not None and wrote != expected_write:
+                raise CheckError("manual result write-attempted flag disagrees with owner steps")
+            self.manual_pending = False
+
+    def command(self, command: str, timeout_s=None, *, expected_write: bool | None = None) -> Result:
         started = self.clock()
         timeout = self.long_timeout if command == "selftest full" or command.startswith(("stress ", "stress_mix ")) or command == "stop" else self.command_timeout
         if timeout_s is not None:
@@ -704,21 +778,11 @@ class SerialSession:
                 outcome, reason = ("PASS", "pending input rejected and fresh marker verified") if valid else ("INCONCLUSIVE", "input synchronization was not proven")
             else:
                 outcome, reason = classify(command, output, complete)
-            if complete and "Operation result:" in output and (command == "job cancel" or command.startswith("job step ")):
+            if complete and outcome != "INCONCLUSIVE":
                 try:
-                    terminal = one_record(output, "Operation result:", r"Operation result: token=(\d+) kind=(\w+)\b.*")
-                    if (int(terminal[1]), terminal[2]) != (self.last_operation_token, self.last_operation_kind):
-                        raise CheckError("manual terminal result does not match the admitted operation")
+                    self.check_operation(command, output, outcome, expected_write)
                 except CheckError as exc:
                     outcome, reason = "INCONCLUSIVE", str(exc)
-            if outcome == "PASS" and (is_operation(command) or command.startswith("job start ")):
-                admitted = operation_admission(command.split()[2] if command.startswith("job start ") else command, clean(output))
-                token = int(admitted[1])
-                if self.last_operation_token is not None and not advances_u32(token, self.last_operation_token):
-                    outcome, reason = "INCONCLUSIVE", "operation token did not advance"
-                else:
-                    self.last_operation_token = token
-                    self.last_operation_kind = admitted[2]
             result = Result(command, command, outcome, reason, output, self.clock() - started)
         if write_attempted and (not complete or result.outcome == "INCONCLUSIVE"):
             # Partial command bytes or a delayed prior response make the next
@@ -959,8 +1023,8 @@ class Runner:
         self.assertion("invalid commands preserve owner operation", re.sub(r"\bnext=\d+ ms", "next=<clock>", clean(self.command("job").output)) == job,
                        "rejected commands must not start or change an owner operation")
 
-    def expect_error(self, command: str, allowed: set[str]):
-        result = self.session.command(command)
+    def expect_error(self, command: str, allowed: set[str], *, expected_write: bool | None = None):
+        result = self.session.command(command, expected_write=expected_write)
         if expected_error(result, allowed):
             result.outcome, result.reason = "PASS", "expected rejected operation: " + ERROR.search(clean(result.output))[1]
         elif result.outcome == "PASS":
@@ -1020,7 +1084,7 @@ class Runner:
         self.assertion("one owner budget", "Poll: budget=1 transfers=1 done=no" in clean(one) and
                        tuple(a - b for a, b in zip(after, before)) == (1, 1, 0),
                        "one owner poll must use exactly its single permitted transfer")
-        self.expect_error("job cancel", {"CANCELLED"})
+        self.expect_error("job cancel", {"CANCELLED"}, expected_write=False)
         self.assertion("owner cancellation is bus-silent", parse_counters(self.command("xfer_stats").output) == after,
                        "cancellation before the first write must cause no new transfer")
         self.command("job start shutdown 2147483647")
@@ -1029,9 +1093,9 @@ class Runner:
         self.assertion("two owner budget", "Poll: budget=2 transfers=2 done=no" in clean(two) and
                        tuple(a - b for a, b in zip(after_write, after)) == (2, 2, 0),
                        "two-budget poll must read configuration and attempt its first write")
-        cancelled = self.expect_error("job cancel", {"CANCELLED"})
+        self.expect_error("job cancel", {"CANCELLED"}, expected_write=True)
         dirty = parse_health(self.command("health").output)
-        self.assertion("post-write cancellation retains effect evidence", "write-attempted=yes" in clean(cancelled.output) and dirty["dirty"] and
+        self.assertion("post-write cancellation retains effect evidence", dirty["dirty"] and
                        parse_counters(self.command("xfer_stats").output) == after_write,
                        "cancellation adds no I2C and must retain the attempted hardware effect")
         self.command("job auto 1")
@@ -1041,7 +1105,7 @@ class Runner:
         after = parse_counters(self.command("xfer_stats").output)
         self.command("job start read 1")
         time.sleep(0.02)
-        self.expect_error("job step 0", {"OPERATION_TIMEOUT"})
+        self.expect_error("job step 0", {"OPERATION_TIMEOUT"}, expected_write=False)
         self.assertion("expired operation is bus-silent", parse_counters(self.command("xfer_stats").output) == after,
                        "deadline expiry with a zero budget must not perform I2C")
         self.command("invalidate")

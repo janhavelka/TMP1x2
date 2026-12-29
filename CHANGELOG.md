@@ -28,6 +28,10 @@ All notable changes are documented here. The format follows
 
 ### Fixed
 
+- Require two matching errors, a result for the pending job and the expected
+  write flag before the HIL owner suite accepts cancellation or deadline expiry.
+- Require strictly increasing HIL operation tokens across automatic and manual
+  jobs while allowing the soak acquisition clock to wrap.
 - Stop recompiling the Arduino framework on every PlatformIO build:
   `generate_version.py` also runs as a `post:` script and adds the build time
   and commit to project sources only. Without the `post:` entry it warns and
