@@ -177,12 +177,14 @@ own license; the independent driver and example code are MIT-licensed.
 
 See [validation results](docs/validation.md) for the checks actually run and
 [hardware validation](docs/hardware-validation.md) for the physical test procedure.
+The [finding-by-finding review](docs/audit-review-2026-12-29.md) separates
+resolved defects from open issues in the serial test runner.
 The [2026-09-26 audit](docs/audit-2026-09-26.md) records sibling-library parity,
 confirmed defects, fixes and remaining design differences.
 The [code organization guide](docs/code-structure.md) maps implementation files
 and their ownership boundaries.
 
-The [2026-10-03 pre-HIL audit](docs/audit-2026-10-03.md) records the latest
+The [2026-10-03 pre-HIL audit](docs/audit-2026-10-03.md) records its
 datasheet review, fixes and validation. Use the [serial HIL runner](docs/hil-runner.md)
 with either framework example when hardware is ready. No physical sensor results
 are claimed yet.

@@ -2,6 +2,11 @@
 
 2026-12-25 · [`main` at `477b08f466b3`](https://github.com/janhavelka/TMP1x2/commit/477b08f466b3b233765d5ad35ef741638ed6879f)
 
+**2026-12-29 update.** A [follow-up review](audit-review-2026-12-29.md)
+reproduced a false pass for incomplete manual job replies and found a
+token rule mismatch in the HIL runner. The conclusion below records
+the evidence available on December 25.
+
 No hard functional bug was confirmed in the paths reviewed. No code change is recommended on this evidence.
 
 ## Scope and evidence

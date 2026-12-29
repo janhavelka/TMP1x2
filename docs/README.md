@@ -3,6 +3,10 @@
 - [Open questions](open-questions.md) for the first hardware qualification and
   application decisions about sample freshness and temperature limits.
 - [Testing guide](testing.md): prerequisites, checks by change type, CI and reports.
+- [2026-12-29 audit review](audit-review-2026-12-29.md) gives individual verdicts,
+  results from replaying earlier failures and two open HIL runner findings.
+- [2026-12-25 functional audit](functional-audit-2026-12-25.md) records the scope
+  and evidence of the original review.
 - [2026-10-11 maintainability audit](audit-2026-10-11.md): removed duplication and
   obsolete code, retained failure-state safeguards and FieldCore-node fit.
 - [2026-10-03 pre-HIL audit](audit-2026-10-03.md): datasheet review, defects,

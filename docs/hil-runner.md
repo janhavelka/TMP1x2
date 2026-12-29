@@ -185,14 +185,22 @@ markers, or data after a marker invalidate framing. This requires exclusive CLI
 ownership; it is not a reconnect or automatic retry protocol.
 
 Operations must return the expected kind and a matching, advancing nonzero token.
+**Known verification gap.** Before accepting an `owner` PASS, inspect the
+transcript for the first `job cancel` and the expired read's `job step 0`.
+Each must show the expected error twice with one matching operation result
+between them. Check for `CANCELLED` with `SHUTDOWN` and `OPERATION_TIMEOUT`
+with `READ`. Treat missing evidence or a decreasing token within the same
+session as inconclusive. The [December review](audit-review-2026-12-29.md)
+shows which incomplete replies the runner accepts.
+
 Diagnostics need every named check exactly once and matching totals; only the
 physical ALERT GPIO check may be skipped in selfcheck. Duplicate or malformed
 state, sample and summary records cannot pass. A prompt printed when work
 starts is not success. Every serial read/write is bounded; defaults are 5 seconds
 per ordinary command and 120 seconds for a full diagnostic or finite run. Increase
 `--long-timeout` for long stress runs (each mixed cycle has a nominal 100 ms gap,
-plus transfer/conversion time). Missing, truncated, malformed or unsupported
-responses are INCONCLUSIVE. The deadline includes the marker round trip and is
+plus transfer/conversion time). Treat missing, truncated, malformed or unsupported
+responses as INCONCLUSIVE. The deadline includes the marker round trip and is
 checked before every write and after every read. Late bytes remain in evidence.
 No retry silently changes a failed check to success.
 Selfcheck requires all snapshot trust flags, independently of its PASS count.

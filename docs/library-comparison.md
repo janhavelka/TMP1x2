@@ -20,7 +20,7 @@ worktree inventory remains a record of the preceding audit.
 
 | Area | Strongest applicable examples inspected | TMP1x2 change |
 | --- | --- | --- |
-| Protocol-qualified detection | LDC161x `examples/common/Ldc161xCli.cpp`, INA228 and INA3221 `examples/01_basic_bringup_cli/main.cpp`; OPT4001 can use an identity register that TMP lacks | Cooperative address probe followed by CONFIG fixed-bit validation, with raw evidence, separate absence/incompatibility/errors and no automatic model/address selection |
+| Protocol-qualified detection | LDC161x `examples/common/Ldc1614Cli.cpp` at `6ec9043`, INA228 and INA3221 `examples/01_basic_bringup_cli/main.cpp` | Cooperative address probe followed by CONFIG fixed-bit validation, with raw evidence, separate absence/incompatibility/errors and no automatic model/address selection |
 | Discovery limits | SHT3x shared CLI and 24Cxx `examples/common/Eeprom24CxxCli.cpp` explicitly separate ACK from identity/geometry | Both broad scan and chip-address discovery report identity as unverified; TMP102/TMP112 cannot be distinguished by their four-register map |
 | Navigable help | LDC161x grouped help and targeted help; INA228/INA3221 aligned colored sections | Preserve the common colors and command column, add topic filtering and separate connection, owner, ALERT and register workflows |
 | Sustained testing | LDC161x duration/completion checks; LSM6DS3TR `examples/02_owner_soak/main.cpp` bounded progress; INA228 host soak aggregation | Host-controlled duration soak in finite cooperative batches, quiet sample output, bounded retained summaries, exact sample/transport/health checks and immediate failure reporting |
@@ -53,11 +53,11 @@ firmware identities.
 | Pattern | Applicable peer evidence | TMP1x2 follow-up |
 | --- | --- | --- |
 | Correlated serial responses | 24Cxx `tools/hil_runner.py`; INA228 `tools/run_i2c_hil.py`; INA3221 `tools/hil_cli_runner.py` | Unique nonce markers establish command boundaries; stale success text and unrelated prompts cannot certify the current command |
-| Exactly one evidence record | MB85RC `tools/hil_runner.py`; RV3032-C7 `tools/hil_cli_runner.py`; SSD1315 `tools/run_ssd1315_hil.py` | Reject duplicate or contradictory terminal, sample and state records instead of accepting the first match |
+| Exactly one evidence record | MB85RC `tools/hil_runner.py`, RV3032-C7 `tools/hil_cli_runner.py`, SSD1315 `tools/run_ssd1315_hil.py` | Check terminal, sample and state records for duplicates and contradictions. [Manual job errors can still pass without a result](audit-review-2026-12-29.md). |
 | Deadline enforcement | SCD41 `tools/scd41_hil_runner.py`; BME280 `tools/run_i2c_hil.py` | Recheck the remaining budget before writing and after reading; retain late output without treating it as an on-time success |
 | Measurement evidence across batches | SHT3x-main `tools/run_sht3x_hil.py`; SCD41 `tools/scd41_hil_runner.py` | Validate the batch minimum, mean and maximum against the temperature window and require acquisition timestamps to advance |
 | Recoverable run evidence | 24Cxx `tools/hil_runner.py`; BME280 `tools/run_i2c_hil.py` | Atomically checkpoint the verified baseline before mutations; record host provenance at both start and end |
-| Incomplete selected suites | LDC161x `tools/ldc161x_hil_runner.py` | An unfinished or unrun selected suite prevents an overall PASS |
+| Incomplete selected suites | LDC161x `tools/ldc1614_hil_runner.py` at `6ec9043` | An unfinished or unrun selected suite prevents an overall PASS |
 | Tests against the command processor | Peer parser tests and TMP1x2 `tools/test_hil_tmp1x2_runner.py` | Keep one native shared-CLI process alive through ordered suites and cleanup; use controlled serial chunks for stale, fragmented and delayed responses |
 
 These additions extend the existing bounded transcript retention, quiet soak,
@@ -123,8 +123,8 @@ results for TMP1x2.
 The six closest sensor repositories' CLI contract checkers passed during the
 read-only audit. This does not prove complete parity. In ADS1115, the checker
 inspects the Arduino CLI while native IDF lacks the Arduino `own` command
-routes. In OPT4001, the serial runner contains older conversion-time/range/mode
-command forms that differ from the current native IDF dispatcher. Actual
+routes. In OPT4001 at `082754b`, the runner sends `ctime 600` and `range 12`.
+The native IDF dispatcher rejects both and accepts `mode 3`. Actual
 dispatch and executable output therefore take precedence over a passing text
 checker or an old runner command list. TMP1x2 keeps one shared command processor
 and runs its serial parser against that processor's native fixture.
