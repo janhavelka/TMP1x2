@@ -1,5 +1,4 @@
 #include "TMP1x2/TMP1x2.h"
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>

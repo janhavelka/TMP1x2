@@ -97,10 +97,8 @@ class Cli {
   struct Diagnostic {
     DiagnosticKind kind = DiagnosticKind::NONE;
     bool active = false;
-    bool available = false;
     bool cancelled = false;
     bool restoring = false;
-    bool restoreComplete = false;
     uint8_t phase = 0;
     uint8_t nextAddress = 0;
     uint32_t checked = 0;
@@ -128,11 +126,8 @@ class Cli {
   uint32_t _conversionDeadlineMs = 0;
   uint8_t _mixedPhase = 0;
   struct RunStats {
-    bool available = false;
-    bool hasSample = false;
-    bool busAvailable = false;
     bool mixed = false;
-    uint32_t target = 0;
+    uint32_t target = 0;  // A run always requests at least one sample or cycle.
     uint32_t successes = 0;
     uint32_t failures = 0;
     uint32_t samples = 0;

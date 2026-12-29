@@ -24,9 +24,8 @@ void Cli::recordRunResult(TMP1x2::Status result, const TMP1x2::Sample& sample, b
   if (result.ok()) {
     ++_run.successes;
     if (hasSample) {
-      if (!_run.hasSample) { _run.minC = sample.celsius; _run.maxC = sample.celsius; _run.hasSample = true; }
-      if (sample.celsius < _run.minC) _run.minC = sample.celsius;
-      if (sample.celsius > _run.maxC) _run.maxC = sample.celsius;
+      if (_run.samples == 0 || sample.celsius < _run.minC) _run.minC = sample.celsius;
+      if (_run.samples == 0 || sample.celsius > _run.maxC) _run.maxC = sample.celsius;
       _run.sumC += static_cast<double>(sample.celsius);
       ++_run.samples;
       _lastSample = sample; _hasSample = true;
@@ -109,14 +108,14 @@ void Cli::startDiagnostic(DiagnosticKind kind) {
     status(TMP1x2::Status::Error(TMP1x2::Err::BUSY, "Consume the pending one-shot before the full configuration test")); return;
   }
   _diagnostic = Diagnostic{};
-  _diagnostic.kind = kind; _diagnostic.active = true; _diagnostic.available = true;
+  _diagnostic.kind = kind; _diagnostic.active = true;
   _diagnostic.startedMs = now(); _diagnostic.baseline = _config;
   _diagnostic.nextAddress = kind == DiagnosticKind::SCAN ? 0x08 : 0x40;
   if (kind == DiagnosticKind::CONFIGTEST) {
     _hasSample = false;
-    print("Full configuration test: 18 verified cases; CHANGES mode, rate, EM, thermostat, polarity, fault queue and thresholds.\n");
-    print("Cases use representable threshold windows; final restoration reinstates the captured desired profile.\n");
-    print("First stop/cancel requests restoration; a second stops restoration and leaves reinitialization required.\n");
+    print("Full configuration test changes mode, rate, EM, thermostat, polarity, fault queue and thresholds.\n");
+    print("After 18 cases or an earlier failure, check the result of baseline restoration.\n");
+    print("Stop/cancel during a case requests restoration. During restoration it aborts the restore and requires reinitialization.\n");
   } else if (kind == DiagnosticKind::SELFCHECK) {
     print("Selfcheck: read-only binding/configuration/threshold/temperature/GPIO checks; reads can acknowledge interrupt ALERT.\n");
   } else if (kind == DiagnosticKind::SETTINGS || kind == DiagnosticKind::SNAPSHOT) {
@@ -157,7 +156,7 @@ void Cli::restoreProfile() {
 }
 void Cli::finishConfigTestOperation(const TMP1x2::OperationResult& result) {
   if (_diagnostic.restoring) {
-    _diagnostic.restoreStatus = result.status; _diagnostic.restoreComplete = result.status.ok();
+    _diagnostic.restoreStatus = result.status;
     diagnosticCheck("restore captured profile", result.status);
     if (!result.status.ok()) {
       // A failure before the first restore write leaves the preceding test case
@@ -333,7 +332,7 @@ void Cli::stop() {
   if (_watch) {
     _run.elapsedMs += static_cast<uint32_t>(now() - _run.lastTickMs);
     _run.healthSuccessAfter = _device.totalSuccess(); _run.healthFailureAfter = _device.totalFailures();
-    if (_run.busAvailable) _run.busAfter = _platform.transferStats(_platform.user);
+    if (_platform.transferStats) _run.busAfter = _platform.transferStats(_platform.user);
   }
   _watch = false;
   _remaining = 0;
@@ -353,7 +352,7 @@ bool Cli::tickRunSample(uint32_t nowMs) {
       if (st.ok()) { _conversionDeadlineMs = nowMs + 500; return false; }
     } else {
       st = _device.tryRead(sample);
-      if (st.is(TMP1x2::Err::MEASUREMENT_NOT_READY) || st.inProgress()) {
+      if (st.is(TMP1x2::Err::MEASUREMENT_NOT_READY)) {
         if (static_cast<int32_t>(nowMs - _conversionDeadlineMs) < 0) return false;
         recordRunResult(TMP1x2::Status::Error(TMP1x2::Err::TIMEOUT,
                         _run.mixed ? "mixed sample deadline; pending one-shot retained" :

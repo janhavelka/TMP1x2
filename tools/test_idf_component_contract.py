@@ -21,9 +21,8 @@ class IdfComponentContract(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
 
-    def run_command(self, *args, cwd=None):
-        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
-                                check=False, timeout=30)
+    def run_command(self, *args):
+        result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.strip()
 

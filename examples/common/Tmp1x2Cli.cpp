@@ -4,7 +4,6 @@
 
 #include <cerrno>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -47,7 +46,7 @@ uint32_t Cli::now() const {
 }
 void Cli::status(TMP1x2::Status value) {
   const unsigned code = value.ok() ? 32U : value.inProgress() ? 36U : 31U;
-  print("%s[%s]%s %s detail=%ld%s%s\n", color(code), value.ok() ? "I" : value.inProgress() ? "I" : "E",
+  print("%s[%s]%s %s detail=%ld%s%s\n", color(code), value.ok() || value.inProgress() ? "I" : "E",
         color(0), TMP1x2::errorName(value.code), static_cast<long>(value.detail),
         value.msg && *value.msg ? ": " : "", value.msg ? value.msg : "");
 }
@@ -427,11 +426,10 @@ void Cli::processCommand(const char* text) {
     if (!_platform.nowMs || !_config.nowMs) {
       status(TMP1x2::Status::Error(TMP1x2::Err::INVALID_CONFIG, "watch requires platform and driver nowMs callbacks")); return;
     }
-    _run = RunStats{}; _run.available = true; _run.mixed = mixed; _run.target = amount; _run.lastTickMs = now();
+    _run = RunStats{}; _run.mixed = mixed; _run.target = amount; _run.lastTickMs = now();
     _mixedPhase = 0;
     _run.healthSuccessBefore = _device.totalSuccess(); _run.healthFailureBefore = _device.totalFailures();
-    _run.busAvailable = _platform.transferStats != nullptr;
-    if (_run.busAvailable) _run.busBefore = _platform.transferStats(_platform.user);
+    if (_platform.transferStats) _run.busBefore = _platform.transferStats(_platform.user);
     _watch = true; _remaining = amount; _intervalMs = interval; _nextMs = now();
     _conversionDeadlineMs = now() + 500;
     if (mixed)

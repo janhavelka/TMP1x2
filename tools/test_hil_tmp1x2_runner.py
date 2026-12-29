@@ -1510,6 +1510,14 @@ class ParserTests(unittest.TestCase):
                 self.assertNotEqual(0, hil.write_report(path, runner))
                 self.assertNotEqual("PASS", json.loads(path.read_text())["outcome"])
 
+    def test_exported_runner_does_not_inherit_parent_checkout(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(hil, "ROOT", Path(directory)), \
+                mock.patch.object(subprocess, "check_output", return_value="parent\n"):
+            source = hil.host_source()
+        self.assertEqual(source["commit"], "unknown")
+        self.assertIsNone(source["dirty"])
+        self.assertRegex(source["runner_sha256"], r"^[0-9a-f]{64}$")
+
     def test_report_keeps_start_and_end_host_provenance_separate_from_firmware(self):
         start = dict(commit="a" * 40, dirty=False, runner_sha256="1" * 64)
         for changed in (False, True):

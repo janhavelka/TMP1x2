@@ -272,7 +272,7 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
             return "INCONCLUSIVE", "missing matching successful terminal operation result"
     elif command in {"selfcheck", "selftest full", "settings read", "snapshot read"}:
         summary = one_record(output, "Diagnostic summary:", DIAGNOSTIC)
-        if not summary or summary[1] != "complete":
+        if summary[1] != "complete":
             return "INCONCLUSIVE", "diagnostic did not complete"
         passed, failed, skipped = map(int, summary.groups()[1:])
         if failed:
@@ -295,14 +295,9 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
             return "FAIL", "discovery recorded transport errors"
         if not response_complete(command, output):
             return "INCONCLUSIVE", "missing successful terminal discovery status"
-        try:
-            parse_discovery(output)
-        except CheckError as exc:
-            return "INCONCLUSIVE", str(exc)
+        parse_discovery(output)
     elif command.startswith(("stress ", "stress_mix ")):
         run = one_record(output, "Run:", RUN)
-        if not run:
-            return "INCONCLUSIVE", "missing finite-run summary"
         target, completed_count, ok, failed, _, remaining = map(int, run.groups()[1:])
         expected = int(command.split()[1])
         if failed:
@@ -317,8 +312,6 @@ def _classify(command: str, output: str, completed: bool) -> tuple[str, str]:
             return "INCONCLUSIVE", "saturated transport counters cannot establish exact run accounting"
         tracked = one_record(output, "Tracked health delta:", r"Tracked health delta: ok=(\d+) fail=(\d+)")
         adapter = one_record(output, "Adapter delta:", r"Adapter delta: attempts=(\d+) ok=(\d+) fail=(\d+)")
-        if not tracked or not adapter:
-            return "INCONCLUSIVE", "missing tracked health or adapter transfer deltas"
         if re.search(r"(?:Tracked health|Adapter) delta:[^\n]*fail=[1-9]", output):
             return "FAIL", "run recorded transport failures"
         tracked_ok, tracked_fail = map(int, tracked.groups())
@@ -535,7 +528,7 @@ def parse_counters(output: str) -> tuple[int, int, int]:
 def parse_discovery(output: str) -> dict:
     output = clean(output)
     summary = one_record(output, "Discovery ", DISCOVERY)
-    if not summary or summary[1] != "complete":
+    if summary[1] != "complete":
         raise CheckError("discovery did not complete")
     checked, ack, readable, candidates, incompatible, absent, errors = map(int, summary.groups()[1:])
     rows = re.findall(r"Discover address=0x([0-9A-Fa-f]{2}) config=(0x[0-9A-Fa-f]{4}|unavailable) candidate=(yes|no) code=(\w+) detail=-?\d+ identity=unverified", output)
@@ -896,9 +889,9 @@ class Runner:
         if result.outcome != "PASS":
             raise CheckError(reason)
 
-    def command(self, command: str, required=True, timeout_s=None) -> Result:
+    def command(self, command: str, *, timeout_s=None) -> Result:
         result = self.record(self.session.command(command, timeout_s=timeout_s))
-        if required and result.outcome != "PASS":
+        if result.outcome != "PASS":
             raise CheckError(f"{command}: {result.reason}")
         return result
 
@@ -1066,7 +1059,7 @@ class Runner:
         self.assertion("invalid commands preserve owner operation", re.sub(r"\bnext=\d+ ms", "next=<clock>", clean(self.command("job").output)) == job,
                        "rejected commands must not start or change an owner operation")
 
-    def expect_error(self, command: str, allowed: set[str], *, expected_write: bool | None = None):
+    def expect_error(self, command: str, allowed: set[str], *, expected_write: bool | None = None) -> None:
         result = self.session.command(command, expected_write=expected_write)
         if expected_error(result, allowed):
             result.outcome, result.reason = "PASS", "expected status " + ERROR.search(clean(result.output))[1]
@@ -1075,7 +1068,6 @@ class Runner:
         self.record(result)
         if result.outcome != "PASS":
             raise CheckError(result.reason)
-        return result
 
     def registers(self):
         self.mutated = True
@@ -1199,9 +1191,9 @@ class Runner:
         deadline = started + self.args.soak_seconds
         next_progress = started + self.args.soak_progress_seconds
 
-        def command(text, validate=None):
+        def command(text, validate):
             result = self.session.command(text)
-            if result.outcome == "PASS" and validate is not None:
+            if result.outcome == "PASS":
                 try:
                     result.outcome, result.reason = validate(result.output)
                 except CheckError as exc:
@@ -1466,9 +1458,11 @@ class Runner:
 
 
 def git_value(*args: str) -> str:
+    if not (ROOT / ".git").exists():
+        return "unknown"
     try:
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return "unknown"
 
 

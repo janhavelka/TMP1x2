@@ -21,9 +21,7 @@ const char* Cli::color(unsigned code) const {
 void Cli::printVersion() {
   print("%sTMP1x2 diagnostic CLI%s | %s %s | %s | built %s %s\n", color(36), color(0),
         _platform.framework, _platform.frameworkVersion, _platform.target, __DATE__, __TIME__);
-#ifdef TMP1X2_VERSION_STRING
   print("Library: %s\n", TMP1X2_VERSION_FULL);
-#endif
   print("Firmware: git=%s tree=%s built=%s\n", TMP1X2_GIT_COMMIT, TMP1X2_GIT_STATUS, TMP1X2_BUILD_TIMESTAMP);
 }
 void Cli::printHelp(const char* topic) {
@@ -60,7 +58,7 @@ void Cli::printHelp(const char* topic) {
   item("model [tmp102|tmp112|tmp112d]", "BOM/package selection; tmp112d is ADD0 X2SON");
   item("init / begin", "Start cooperative initialization and verification");
   item("bind / unbind", "Bus-silent transport binding or full release");
-  item("end", "Release driver state without changing the bus");
+  item("end", "Deinitialize without I2C and keep the binding");
   item("shutdown", "Cooperatively apply low-power shutdown mode");
   item("recover", "Cooperatively reapply desired configuration");
   item("invalidate", "Bus-silent external-reset/hotplug notification; requires recovery");
@@ -70,8 +68,8 @@ void Cli::printHelp(const char* topic) {
   item("measure / request", "Start cooperative sample operation");
   item("start / oneshot", "Trigger single conversion in shutdown mode");
   item("poll / ready", "Check one-shot completion");
-  item("tryread", "Read pending one-shot when ready");
-  item("readblocking [timeout_ms]", "Bounded one-shot convenience, 1..5000 ms");
+  item("tryread", "Read latest continuous sample or consume a ready one-shot");
+  item("readblocking [timeout_ms]", "Read latest or start/join a one-shot (1..5000 ms poll budget)");
   item("sample / sampleage", "Show cached CLI sample and age without I2C");
   item("freshness [max_age_ms]", "Cached acquisition age and conversion provenance");
   item("watch [N] [interval_ms]", "Finite sampling, default 20 at 1000 ms");
@@ -90,7 +88,7 @@ void Cli::printHelp(const char* topic) {
   item("cfg / settings / snapshot", "Desired settings cached by CLI; no I2C");
   item("settings read / settings live", "Cooperative live configuration/threshold checks");
   item("settings values", "Show accepted configuration field values");
-  item("snapshot read", "Coherent CONFIG/TEMP/threshold register diagnostic");
+  item("snapshot read", "Read TEMP and thresholds between two CONFIG checks");
   item("mode [cont|shutdown]", "Continuous conversion or low-power shutdown");
   item("rate [0.25|1|4|8]", "Conversion rate in Hz");
   item("extended [0|1|off|on]", "Select normal 12-bit or extended 13-bit format");
@@ -115,19 +113,19 @@ void Cli::printHelp(const char* topic) {
   item("rawdump", "Bound-only read of all registers; bypasses health");
   section("diagnostics", "Diagnostics");
   item("drv / health / state / online", "Cached driver health and independent bus counters");
-  item("diag", "Version, desired settings and cached health");
+  item("diag", "Version, desired settings, health, job and run statistics");
   item("busreset / reset all", "General-call RESET of ALL compatible bus devices");
-  item("stress [N]", "Finite cooperative samples, default 100; stop cancels");
+  item("stress [N] [interval_ms]", "Finite sampling, default 100 at 100 ms");
   item("stress_mix [N]", "Finite probe/config/threshold/sample cycles; default 100");
   item("selfcheck / selftest", "Cooperative read-only PASS/FAIL/SKIP chip checks");
-  item("selftest full", "Mutate/test all settings, then restore captured profile");
+  item("selftest full", "Test 18 settings profiles, then attempt baseline restoration");
   item("xfer_stats / counters", "Independent cached adapter transfer counters");
   item("xfer_assert <attempts> [ok fail]", "Assert exact unsaturated adapter totals; no I2C");
   item("xfer_reset", "Reset adapter counters while idle; preserves health");
   item("healthreset", "Clear cumulative health totals while idle; retain state/error");
   print("\nRegister reads and ARA can acknowledge interrupt ALERT. No automatic bus reset.\n");
   print("Discovery only checks CONFIG plausibility; it cannot identify TMP102/TMP112 or select a package.\n");
-  print("Full-test stop/cancel starts baseline restoration; a second cancellation aborts restoration.\n");
+  print("Full test: stop/cancel during a case requests restoration. During restoration it aborts the restore.\n");
   print("job auto controls owner jobs; explicit watch/diagnostics keep their own scheduling. Manual jobs need a suitable deadline.\n");
 }
 void Cli::printSample(const TMP1x2::Sample& sample) {
@@ -170,7 +168,7 @@ void Cli::printTransferStats() {
         static_cast<unsigned long>(bus.failures));
 }
 void Cli::printRunStats() {
-  if (!_run.available) { print("No watch/stress run statistics.\n"); return; }
+  if (_run.target == 0) { print("No watch/stress run statistics.\n"); return; }
   const uint64_t elapsed = _run.elapsedMs + (_watch ? static_cast<uint32_t>(now() - _run.lastTickMs) : 0U);
   print("Run: %s target=%lu completed=%lu ok=%lu fail=%lu elapsed=%llu ms remaining=%lu\n",
         _watch ? "active" : "stopped", static_cast<unsigned long>(_run.target),
@@ -180,7 +178,7 @@ void Cli::printRunStats() {
   if (_run.mixed)
     print("Mixed checks: completed=%lu samples=%lu (four checks per complete cycle; shutdown sampling may trigger OS)\n",
           static_cast<unsigned long>(_run.successes + _run.failures), static_cast<unsigned long>(_run.samples));
-  if (_run.hasSample)
+  if (_run.samples != 0)
     print("Temperature summary: min=%.4f C max=%.4f C mean=%.4f C\n",
           static_cast<double>(_run.minC), static_cast<double>(_run.maxC),
           _run.sumC / static_cast<double>(_run.samples));
@@ -190,7 +188,7 @@ void Cli::printRunStats() {
         static_cast<unsigned long>(success - _run.healthSuccessBefore),
         static_cast<unsigned long>(failure - _run.healthFailureBefore));
   bool saturated = success == UINT32_MAX || failure == UINT32_MAX;
-  if (_run.busAvailable) {
+  if (_platform.transferStats) {
     const auto bus = _watch ? _platform.transferStats(_platform.user) : _run.busAfter;
     print("Adapter delta: attempts=%lu ok=%lu fail=%lu\n",
           static_cast<unsigned long>(bus.attempts - _run.busBefore.attempts),
@@ -248,7 +246,6 @@ void Cli::printDiagnostic(bool last) {
 }
 void Cli::printDiagnosticResult() {
   const auto& diagnostic = _lastDiagnostic;
-  if (!diagnostic.available) { print("No diagnostic result.\n"); return; }
   printDiagnostic(true);
   if (diagnostic.kind == DiagnosticKind::DISCOVER) {
     print("Discovery %s: checked=%lu ack=%lu readable=%lu candidates=%lu incompatible=%lu absent=%lu errors=%lu identity=unverified\n",
@@ -265,16 +262,16 @@ void Cli::printDiagnosticResult() {
   }
   if (diagnostic.kind == DiagnosticKind::SCAN) {
     print("Scan %s: %lu probed, %lu ACK, %lu other transport errors.\n",
-          diagnostic.cancelled ? "cancelled" : diagnostic.active ? "active" : "complete",
+          diagnostic.cancelled ? "cancelled" : "complete",
           static_cast<unsigned long>(diagnostic.checked), static_cast<unsigned long>(diagnostic.found),
           static_cast<unsigned long>(diagnostic.failures));
   } else {
     print("Diagnostic summary: %s pass=%lu fail=%lu skip=%lu\n",
-          diagnostic.cancelled ? "cancelled" : diagnostic.active ? "active" : "complete",
+          diagnostic.cancelled ? "cancelled" : "complete",
           static_cast<unsigned long>(diagnostic.passed), static_cast<unsigned long>(diagnostic.failures),
           static_cast<unsigned long>(diagnostic.skipped));
     if (diagnostic.kind == DiagnosticKind::CONFIGTEST) {
-      print("Baseline restoration: %s\n", diagnostic.restoreComplete ? "verified" : "not verified; run begin to retry the captured profile");
+      print("Baseline restoration: %s\n", diagnostic.restoreStatus.ok() ? "verified" : "not verified; run begin to retry the captured profile");
       if (!diagnostic.restoreStatus.ok()) status(diagnostic.restoreStatus);
     }
   }

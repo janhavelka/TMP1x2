@@ -3,9 +3,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <cstdarg>
-#include <cstdio>
 #if defined(ESP32)
-#include <esp_system.h>
 #include <esp_arduino_version.h>
 #include <driver/gpio.h>
 #endif
