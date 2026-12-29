@@ -64,7 +64,8 @@ semantics and offers compatible convenience names; it does not silently turn
 | `begin(config)`, `init(config)` | Synchronous apply and verified initialization |
 | `begin()`, `init()` | Reinitialize the existing binding and desired profile |
 | `startInitialize`, `startInit` | Bus-silent cooperative admission, then explicit budgeted polling |
-| `end`, `unbind` | Local release; hardware shutdown/reset is explicit |
+| `end` | Deinitialize without I2C and retain the binding and any pending result |
+| `unbind` | Release the binding, results and dirty evidence without I2C. Operation tokens remain unique for the instance's lifetime |
 | `getSettings`, `getLastSample` | Cached copies, matching OPT4001/BME280/SHT3x/INA228 naming where applicable |
 | `readRegister16`, `writeRegister16` | Word-register convenience names used by ADS1115/OPT4001 |
 | `getThresholds`, `getConversionTimeMs` | Live threshold access and conservative execution-time bound, following ADS1115/OPT4001 names |
@@ -78,9 +79,10 @@ signatures are not a common binary ABI across sibling libraries.
 
 Cached sample helpers distinguish an acquisition with a valid timestamp from an
 unknown epoch. A recent cached timestamp also does not prove a newly completed
-continuous conversion. Health snapshots separate transport outcomes from
-configuration trust and sample provenance. Statistics reset does not turn OFFLINE
-into READY or erase a recorded transport fault.
+continuous conversion. `healthSnapshot()` reports passive transport health.
+Use `getSettings()` for configuration trust and cached sample provenance.
+Statistics reset does not turn OFFLINE into READY or erase a recorded
+transport fault.
 
 Pure configuration validation/encoding, expected register words, threshold bounds,
 temperature/count/unit conversions, rate/fault-count helpers and register

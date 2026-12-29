@@ -1,22 +1,20 @@
 # Local library comparison
 
-Re-audited on 2026-10-11 in the sibling `Projects/` directory, starting from
-TMP1x2 `c8c93dd`. The inventory covers all 16 top-level sibling I2C libraries
+This comparison records local observations on 2026-10-11, starting from
+TMP1x2 `c8c93dd`. The inventory covers the 16 top-level sibling I2C libraries
 found by manifest and public-header inspection. Application repositories,
 archived copies, PlatformIO dependencies and worktrees are not separate
 libraries. AT21CS11 uses a single-wire interface; ADS1261 and MAX31865 use SPI.
-Those protocols are outside this comparison. No additional standalone I2C
-library was found. The earlier [audit findings](audit-2026-09-26.md) remain
-historical evidence.
+Those protocols are outside this comparison. See the [September audit](audit-2026-09-26.md)
+and [December review](audit-review-2026-12-29.md) for the findings and their
+limits. Sibling repositories may have changed since inspection.
 
 ## Detection, help and long-run follow-up
 
-The follow-up starts from TMP1x2 `d957305`. All sixteen local repository states
-were checked again. 24Cxx has advanced to `b6ddbc9`, adding a shared diagnostic
-CLI and evidence-checked serial runner. TCA9548A remains at `07acf36` with
-concurrent uncommitted CLI/build changes; that worktree was observed read-only.
-The other fourteen revisions below are unchanged and clean. The earlier clean
-worktree inventory remains a record of the preceding audit.
+The follow-up started from TMP1x2 `d957305`. At that point 24Cxx had advanced
+to `b6ddbc9`, adding a shared diagnostic CLI and serial runner. TCA9548A was at
+`07acf36` with local CLI and build changes. The other fourteen revisions
+matched the inventory below.
 
 | Area | Strongest applicable examples inspected | TMP1x2 change |
 | --- | --- | --- |
@@ -42,13 +40,10 @@ checks in [hardware validation](hardware-validation.md).
 
 ## Python HIL runner follow-up
 
-The runner audit starts from TMP1x2 `aff6c67` on 2026-10-11. The initial local
-snapshot found 24Cxx at `b6ddbc9` and TCA9548A at `d715970`, both with uncommitted
-changes. Both were inspected read-only. The other fourteen repositories were
-clean at the revisions in the earlier inventory below. During the follow-up,
-24Cxx advanced to clean `a318ee5`; this later observation does not replace the
-initial snapshot. These are local checkout observations, not remote or flashed
-firmware identities.
+The runner audit started from TMP1x2 `aff6c67`. It recorded local changes in
+24Cxx at `b6ddbc9` and TCA9548A at `d715970`. During the follow-up, 24Cxx
+advanced to `a318ee5`. These revisions describe the checkouts inspected.
+Flashed firmware identity must be checked separately.
 
 | Pattern | Applicable peer evidence | TMP1x2 follow-up |
 | --- | --- | --- |
@@ -94,12 +89,11 @@ repositories is a build or runtime dependency of TMP1x2.
 
 ## Inspected revisions and executable evidence
 
-All sixteen sibling worktrees were clean on `main`, tracking their local
-`origin/main` reference, at the revisions below. The audit read their manifests,
-actual command dispatch/help, shared helpers, tests and hardware runners; it did
-not fetch or modify the sibling repositories. Paths below are relative to the
-named sibling repository. They identify inspected source, not build or hardware
-results for TMP1x2.
+The original inventory records the revisions used to inspect manifests,
+command dispatch, help, shared helpers, tests and hardware runners. Paths
+are relative to each sibling repository. The revisions identify the sources
+but cannot establish historical worktree cleanliness or reproduce local test
+results on their own.
 
 | Library / revision | Actual command implementation | Testing and applicable evidence |
 | --- | --- | --- |
@@ -175,7 +169,9 @@ and restoration tests; there is no universal sibling test that certifies a chip.
 
 OPT4001 supplies the repository shape and terminal presentation. ADS1115 supplies the most directly comparable register-transport contract. SHT3x demonstrates how one framework-neutral command processor can give identical Arduino/native IDF CLI behavior without compiling Arduino facades into IDF. Sensor protocol facts must come from TI rather than any sibling chip driver.
 
-- Public headers under `include/TMP1x2/`: `TMP1x2.h`, `Config.h`, `Status.h`, `CommandTable.h`, generated `Version.h`; implementation under `src/`.
+- Public headers in `include/TMP1x2/` include `TMP1x2.h`, `BusOperations.h`,
+  `Config.h`, `Status.h`, `CommandTable.h` and the generated `Version.h`.
+  Implementations live in `src/`.
 - Core and shared CLI implementations are grouped by responsibility; see the
   [code organization guide](code-structure.md). Public headers retain the common
   sibling layout. Most peers use one core source file; the internal split is a
@@ -185,7 +181,12 @@ OPT4001 supplies the repository shape and terminal presentation. ADS1115 supplie
 - `I2cWriteFn = Status (*)(uint8_t, const uint8_t*, size_t, uint32_t timeoutMs, void*)`; `I2cWriteReadFn` adds TX/RX buffers and lengths and performs one atomic repeated-start transfer. Caller owns locking, bus lifecycle, pins, clock frequency, timeout enforcement, scheduling and recovery. Preserve meaningful transport errors; do not invent NACK phase information.
 - Bus-silent binding, admission, cancellation and end; one owner operation per instance with caller-driven polls. Initialization, configuration, recovery, shutdown and read jobs have transfer budgets, deadlines and retained results. Synchronous conveniences share the same configuration state machine. See [owner operations](owner-operations.md) and [integration](integration.md). No automatic general-call reset or hidden retry.
 - Four health states: `UNINIT`, `READY`, `DEGRADED`, `OFFLINE`; saturating success/failure counters, consecutive failures, last success/error times and last error. Configuration trust is separate from transport health. Diagnostic probes do not alter tracked driver health. Bus-adapter counters include diagnostic traffic and therefore differ from driver counters.
-- TMP1x2 adopts the OPT4001 help style: cyan `=== TMP1x2 CLI Help ===`, green group headings; cyan left-aligned command column width 32; plain descriptions; prompt `> `. Topic filtering follows the LDC161x pattern, with common, connection, data, owner job, configuration, ALERT, register and diagnostic groups. ANSI reset `ESC[0m`, red 31, green 32, yellow 33, cyan 36 and gray 90. `color [0|1|off|on]` disables styling. Health is green for READY, yellow for degraded/uninitialized, red for offline/errors.
+- The CLI follows OPT4001's help layout with a cyan title, green group
+  headings, a 32-character cyan command column, plain descriptions and a
+  `> ` prompt. Topic filtering follows LDC161x. Use `color` to show the
+  current setting, `color off` or `color 0` to disable ANSI styling, and
+  `color on` or `color 1` to enable it. Health is green for READY, yellow
+  for DEGRADED and UNINIT, and red for OFFLINE.
 - Common CLI aliases include `help/?`, `version/ver`, `init/begin`, `drv/health`, `cfg/settings`, `reg/rreg`, plus scan, probe, recover, end, cached sample, finite watch/stress, stop and raw register diagnostics. Job/result/cancel commands expose cooperative progress; quiet mode, run statistics, counter reset and optional ALERT GPIO mirror peer diagnostics. Chip-specific commands follow actual TMP capabilities; no fictitious chip ID or CRC command.
 - Native IDF examples use `app_main`, `driver/i2c_master.h`, `esp_timer` and task timing; no Arduino compatibility layer. Both adapters exercise the same command processor.
 - Sibling build conventions: `library.json` as version source, generated version header and component manifest, C++17 CMake component, PlatformIO S2/S3 Arduino environments and native tests, Windows `scripts/pio.cmd`, explicit framework-free compilation, CLI-contract checks. Hardware validation is a separate claim from builds and simulated transport tests.

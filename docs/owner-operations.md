@@ -37,19 +37,18 @@ flag and next useful polling time.
 at admission. All supplied times use one wrapping monotonic millisecond domain.
 When configured, `Config::nowMs` is authoritative and deadlines are checked again
 after callbacks. Each callback receives no more than the remaining operation
-budget or the configured I2C timeout. Operation timeout is `OPERATION_TIMEOUT`;
-it is separate from a physical transport timeout and does not increment health
-failure counters by itself.
-If a callback finishes after the deadline, the operation reports timeout even
-when that callback also failed. Its physical failure still appears in health
-and `lastError()`; a late successful read does not publish a sample.
+budget or the configured I2C timeout. Operation timeout is `OPERATION_TIMEOUT`.
+It does not increment health failure counters by itself.
+With a clock hook, a callback that reaches or exceeds the deadline causes
+operation timeout even when that callback also failed. Its physical failure
+still appears in health and `lastError()`. A late read publishes no sample.
 
 Without a clock hook, the owner supplies time through `poll(nowMs)`. Completion
 time inside a synchronous callback cannot be observed; deadline decisions use
 the supplied timestamps, and the sum of callback timeouts granted within one
 poll cannot exceed its remaining budget. A settling wait starts at the first
-poll after the triggering write, ensuring that an unobserved callback duration
-cannot shorten TI's old-format/new-format conversion intervals. This conservative
+poll with a positive budget after the triggering write. This keeps the
+unobserved callback duration from shortening either conversion interval. This
 schedule may add one owner tick to each wait. Use the clock hook when precise
 post-callback deadline observations are required.
 
@@ -109,8 +108,11 @@ An unfinished manually started one-shot also blocks rebind, recovery and owner
 admission. Complete it explicitly, or use `end()` to abandon it while preserving
 the settling evidence needed by subsequent initialization/recovery.
 
-`cancel()` is bus-silent and retains a CANCELLED result. A possible partial write
-keeps configuration dirty and preserves required EM refresh/settling evidence.
+`cancel()` on an active job is bus-silent. It returns `CANCELLED` and retains
+that result for `takeResult()`. It returns `BUSY` if a completed result is
+pending or `RESULT_NOT_AVAILABLE` if there is no job or result. A possible
+partial write keeps configuration dirty and preserves required EM refresh
+and settling evidence.
 The result's `hardwareEffectPossible` records an attempted mutating write, not
 proof that it reached silicon. Sensor reads can separately acknowledge interrupt
 ALERT. Cancellation never resets the bus or promises to abort a conversion
@@ -137,18 +139,22 @@ if (status.ok()) {
 }
 ```
 
-From the owning task, once per scheduler turn:
+After admission returns `IN_PROGRESS`, poll once per scheduler turn. Check
+for a pending result separately so that cancellation between turns also
+reaches `takeResult()`.
 
 ```cpp
 if (sensor.operationActive()) {
-  const auto progress = sensor.poll(applicationNowMs(), 1);
-  if (progress.done) {
-    TMP1x2::OperationResult result;
-    const auto retrieved = sensor.takeResult(token, result);
-    if (retrieved.ok()) {
-      handleOperationStatus(result.status);
-      if (result.hasSample) consumeTemperature(result.sample.celsius);
-    }
+  sensor.poll(applicationNowMs(), 1);
+}
+if (sensor.resultPending()) {
+  TMP1x2::OperationResult result;
+  const auto retrieved = sensor.takeResult(token, result);
+  if (retrieved.ok()) {
+    handleOperationStatus(result.status);
+    if (result.hasSample) consumeTemperature(result.sample.celsius);
+  } else {
+    handleOperationStatus(retrieved);
   }
 }
 ```

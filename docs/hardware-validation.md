@@ -2,8 +2,9 @@
 
 Native tests validate the implementation against a modeled register device.
 They do not establish physical accuracy, bus timing or ALERT pin behavior.
-The [serial HIL runner](hil-runner.md) now automates the repeatable CLI checks,
-records JSON/transcript evidence and restores the captured desired profile.
+The [serial HIL runner](hil-runner.md) automates repeatable CLI checks and
+records JSON and transcript evidence. After changes, check the restoration
+result. A restart or lost serial framing blocks automatic restoration.
 Run it separately for each BOM/package, strap, board revision and framework.
 Its PASS is limited to selected checks; the physical gates below still apply.
 
@@ -66,7 +67,7 @@ Its PASS is limited to selected checks; the physical gates below still apply.
     that one command acknowledges only one winner. Repeat protocol testing on
     address-select TMP112D using its internal event state without an ALERT pin.
 
-No board has been flashed or physical validation claimed during this audit.
+See [validation results](validation.md) for recorded runs.
 Archive the runner report and transcript alongside thermal-reference results,
 oscilloscope/logic-analyzer traces, firmware build identity, exact chip marking,
 schematic/PCB revision, supply, pull-ups and bus loading. Leave unperformed gates
@@ -81,9 +82,12 @@ Record PASS, FAIL or NOT_RUN for each procedure below. A blank or missing
 instrument trace is NOT_RUN, not a pass inferred from host tests.
 
 Before changing anything, save `settings`, `health`, `snapshot read` and
-`job auto`. Wait for each matching `Operation result: token=...` and terminal
-`OK` before sending another hardware command. A start prompt or IN_PROGRESS
-message is not completion. At the end, restore the captured profile, then check
+`job auto`. For an automatic owner job, wait for the matching
+`Operation result: token=...` and terminal `OK` before starting another job.
+With automatic polling off, use `job step` or `job cancel` to finish the job.
+For diagnostics such as `selftest full`, wait for the diagnostic summary
+and check any required restoration. A start prompt or `IN_PROGRESS` alone
+cannot establish completion. At the end, restore the captured profile, then check
 `verify`, `snapshot read` and `health`. Select extended format before restoring
 thresholds outside the normal register range. `recover` restores the current
 desired profile; it does not remember the profile from before a manual test.
@@ -274,27 +278,33 @@ job
 ```
 
 Zero-budget polls and cached `job` reports must produce no I2C. Each one-budget
-poll must use at most one physical callback. Repeat `job step 1` until
-`write-attempted=yes`, then issue `job cancel`. Record the bus counters immediately
-before and after cancellation; it must add no transfer, and trust must retain
-the possible hardware effect. Wait for the matching CANCELLED result, restore
+poll must use at most one physical callback. Repeat `job step 1` followed by
+`job` until the cached status shows `write-attempted=yes`. Record `xfer_stats`,
+issue `job cancel` and check for the matching job token, kind and write flag
+between two `CANCELLED` statuses. Check `xfer_stats` again and inspect `health`.
+Cancellation must add no transfer and configuration must remain dirty. Restore
 `job auto 1`, then explicitly `recover`. For EM settling cancellation, use
 `job auto 0` and `extended 1` (or `extended 0` from extended baseline), step to the
 first write and cancel. Ordinary typed commands retain their default 1000 ms
 deadline, so automate the command sequence if manual typing would exceed it.
+Restore `job auto 1` and wait for `recover` to succeed after this cancellation.
+The next read cannot start while configuration is dirty.
 
 For deadline expiry, run `job auto 0`, `job start read 1`, wait more than 1 ms,
-and `job step 0`. Expect OPERATION_TIMEOUT and zero new I2C; restore `job auto 1`.
+and `job step 0`. Expect `budget=0 transfers=0 done=yes`, then the matching
+`READ` result with `write-attempted=no` between two `OPERATION_TIMEOUT` statuses.
+Confirm zero new I2C and restore `job auto 1`.
 Compare callback durations to their passed timeout and show that other owners run
 between polls. Desktop tests cannot prove transport timeout enforcement, RTOS
 locking, mux selection or other-device progress on the deployed node.
 
-Finally, cancel `selftest full` during an EM transition. The first `stop` schedules
-baseline restoration and may therefore produce later I2C; wait for the diagnostic
-summary and `Baseline restoration: verified`. On a separate run, disconnect
-during restoration, and on another issue a second `stop` while restoring. Both
-must report restoration not verified and retain the original desired profile for
-later recovery. Restore connection/automatic polling and reinitialize explicitly.
+Finally, cancel `selftest full` during a test case that changes EM. This `stop`
+schedules baseline restoration, which can produce later I2C. Wait for the
+diagnostic summary and `Baseline restoration: verified`. On separate runs,
+disconnect during restoration and issue `stop` while `job` shows `restoring=yes`.
+Any stop during restoration aborts it. Both runs must report unverified
+restoration and retain the original desired profile. Restore the connection
+and automatic polling, then reinitialize explicitly.
 
 ## USB, serial stalls and sustained operation
 

@@ -21,8 +21,10 @@ For expected readback or configuration tools, `encodeConfiguration(config, word)
 encodes persistent CONFIG bits with OS cleared. It cannot accidentally trigger a
 one-shot. `expectedConfigurationRegister(config, reg, value, mask)` supplies the
 expected CONFIG/TLOW/THIGH word and its stable comparison mask. Invalid inputs
-leave outputs unchanged. Live OS/AL bits are excluded from CONFIG verification;
-threshold reserved bits must remain zero.
+leave outputs unchanged. The CONFIG mask covers writable settings only.
+Check `decodeConfiguration(raw).valid` separately for the fixed bits.
+Live OS/AL bits are excluded. Both threshold masks cover all 16 bits,
+including the required zero bits.
 
 `getMode`, `getConversionRate`, `getExtendedMode`, `getAlertMode`,
 `getAlertPolarity`, `getFaultQueue` and threshold getters return cached desired
@@ -56,14 +58,17 @@ an old unknown timestamp.
 fault, timestamps and their validity flags without I2C. `resetStatistics()` clears
 only cumulative success/failure counts. It preserves live state, consecutive
 failures, last error, timing evidence, configuration trust and cached samples.
-Applications should reset cumulative counters between measured runs to avoid
-making a delta span the reset.
+For a measured interval, subtract the initial totals from the final totals.
+Only reset between intervals. A reset or saturated counter during the
+interval prevents exact accounting.
 
 Call `invalidateDeviceState()` when another bus owner may have reset or changed
 this device. It is bus-silent, invalidates cached acquisition/conversion state and
 preserves conservative configuration/format uncertainty for recovery. It rejects
-active operations or unconsumed results; complete/cancel and consume them first.
-It does not reset transport health or send a physical reset.
+active operations or unconsumed results. Complete or cancel the operation
+and consume its result first. Invalidation preserves transport health and
+requires a format refresh even when the observed EM bit has not changed.
+Supply `nowMs` for synchronous recovery or use `startRecover` and `poll`.
 
 An explicit shared-bus reset can affect several instances and device types.
 Invalidate every affected local device before the attempt and perform explicit

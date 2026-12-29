@@ -6,135 +6,96 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Support for the address-select TMP112D X2SON at `0x40`–`0x43`, including
+  model and address validation, native IDF handles and internal thermostat
+  settings on parts without a physical ALERT pin.
+- [Cooperative operations](docs/owner-operations.md) for initialization,
+  configuration, recovery, shutdown and reading. The bus owner controls
+  transfer budgets, deadlines, cancellation and result collection. At the
+  first write attempt, staged settings become the target for recovery.
+- Bound-profile initialization, `init` aliases and common settings, sample
+  and register accessors. [Field helpers](docs/field-helpers.md) cover pure
+  configuration checks, register encoding, unit conversion, timestamp validity,
+  one-shot provenance, health snapshots, statistics reset and invalidation
+  after external changes. Live snapshots report temperature trust separately.
+- Explicit [general-call reset and SMBus Alert Response](docs/bus-operations.md)
+  with raw response status and model-specific alarm interpretation.
+- Shared Arduino and native ESP-IDF [CLI](examples/README.md) commands for
+  discovery, self-checks, a full configuration test with baseline restoration,
+  manual job stepping, transfer assertions, register diagnostics and ALERT
+  sampling. Added topic help, quiet sampling, mixed stress tests, run statistics,
+  bus context, firmware identity and console loss counters.
+- Build-time selection of model, address, bus speed and timeout in both examples
+  and serial baud rate on Arduino. Invalid model, address and pin combinations
+  are rejected before startup I2C access.
+- [Serial hardware-in-the-loop runner](docs/hil-runner.md) with detection,
+  invalid-input, register, owner, configuration, one-shot, stress, ALERT and
+  disconnect checks. Duration soaks use bounded summaries. Reports include
+  transcripts, firmware identity, host source details and restoration status.
+- [Testing guide](docs/testing.md), [hardware procedures](docs/hardware-validation.md)
+  and regression tests for partial writes, stalled conversions, model variants,
+  shared CLI output, console stalls, version generation, packaging and public
+  API documentation. Physical qualification remains **NOT_RUN**.
+
 ### Changed
 
-- Unified author, copyright and contact metadata: THYMOS Solution s.r.o.,
-  Jan Havelka, info@thymos.cz.
-- Qualify eight-address discovery with CONFIG fixed bits and explicit candidate,
-  absent, incompatible and transport-error counts; preserve selection and health.
-- Select native USB console defaults per IDF target and assert S2 monitor DTR;
-  remove the unverified S3 PSRAM flag and retain explicit UART console support.
-- Audit CLI and test procedures against sixteen sibling I2C libraries; document
-  concrete thermal, ALERT, ARA, reset, shutdown-hold and shared-owner bench tests.
-- Share configuration normalization and CONFIG-word checks across synchronous,
-  diagnostic and cooperative paths; remove unused apply state and verification
-  options while preserving transport and configuration-trust behavior.
-- Use one conversion timestamp for owner scheduling and one driver-owned
-  pending-conversion flag for shared CLI watch/stress sampling.
-- Remove unreachable CLI branches and the superseded SDK-header-only helper;
-  native ESP-IDF validation uses full firmware builds.
-- Document mux routing, parked operations and timestamp conversion for shared
-  bus owners, including the planned FieldCore-node integration boundary.
+- Discovery now checks CONFIG fixed bits after an ACK and counts candidates,
+  incompatible responses, missing devices and transport errors separately.
+  It preserves the selected target and driver health.
+- Split core and CLI sources by responsibility. Synchronous and cooperative
+  configuration share normalization, verification and state transitions.
+  Sampling uses the driver's pending conversion state. Removed redundant CLI
+  flags, unreachable branches and unused runner options. Public driver APIs
+  remain available.
+- Both example consoles use bounded output queues and preserve partial writes.
+  Defaults select native USB per target, with DTR asserted for S2 monitoring.
+  Native IDF also supports explicit UART selection.
+- Test builds require Python 3.10 or later. CI checks the framework boundary,
+  runs host tests with time limits, checks Doxygen output and links full
+  firmware for both ESP32-S2 and ESP32-S3. Native ESP-IDF builds replace the
+  earlier SDK-header-only check.
+- Updated author, copyright and contact metadata for THYMOS Solution s.r.o.
+  and Jan Havelka (info@thymos.cz). Refreshed the getting-started examples,
+  shared-bus guidance and [validation record](docs/validation.md).
 
 ### Fixed
 
-- Require two matching errors, a result for the pending job and the expected
-  write flag before the HIL owner suite accepts cancellation or deadline expiry.
-  Reject merged records, duplicate polls and contradictory progress statuses
-  before sending further commands.
-- Require strictly increasing HIL operation tokens across automatic and manual
-  jobs while allowing the soak acquisition clock to wrap.
-- Stop recompiling the Arduino framework on every PlatformIO build:
-  `generate_version.py` also runs as a `post:` script and adds the build time
-  and commit to project sources only. Without the `post:` entry it warns and
-  keeps the old global defines.
-- Correlate HIL command completion with fresh bus-silent CLI markers; reject
-  stale, duplicate, wrong-kind and late evidence without retrying lost framing.
-- Check all diagnostic detail rows, batch temperature extrema and advancing
-  soak acquisitions; incomplete requested suites cannot produce overall PASS.
-- Checkpoint the captured HIL profile before testing changes settings and retain
-  start/end host source identity separately from flashed firmware identity.
-- Bound example console output service during host stalls, retain partial writes,
-  expose output loss and backend identity, and avoid blocking USB TX waits.
-- Support ROM CDC startup on IDF 5.3 and its separate console component in IDF 6.
-- Accumulate watch elapsed time across 32-bit clock wrap for long-running tests.
-- Fail CLI snapshot/settings/self-check diagnostics when successful reads expose
-  configuration drift or untrusted temperature, rather than reporting PASS.
-- Require snapshot trust and actual transfer accounting in HIL results; reject
-  unexpected firmware restarts and leave interrupted restoration unverified.
-- HIL operation results must match both token and final status. Expected
-  disconnect errors cannot hide unrelated errors or incomplete responses.
-- Preserve HIL evidence for serial setup failures, bound startup/response
-  buffering, and prevent concurrent runs from overwriting a report.
-- Generate the documentation landing page and guides without broken local links.
-  Keep private members and vendor source out of the generated public HTML.
-- Select the root README explicitly so Doxygen 1.9.x does not treat every guide
-  named README as another main page, and prevent its broken navigation link to
-  hidden private nested classes.
-- Preserve configuration and temperature-format evidence from tracked word reads,
-  including transient EM changes before subsequent recovery.
-- Retain the observed low-threshold verification mismatch when reading the high
-  threshold fails, separately from the transport failure.
-- Preserve prior temperature-format evidence when synchronous setters or rebinding
-  adopt an externally changed EM value; the matching marker can still hold an old payload.
-- Reject CLI setup replacement during active work and preserve the session on invalid
-  replacement; clear stale input/results/statistics on successful idle reuse.
-- Preserve observed temperature-format uncertainty through partial observations,
-  failures and recovery; adopting an observed EM setting requires a fresh sample.
-- Keep CLI target bindings and desired settings consistent after rejected commands.
-- Stop background I2C when a watch stops or times out, and retain pending one-shots
-  after transient read failures.
-- Accept tab-separated input and explicit decimal/hex integers; discard malformed
-  control-character lines. Expose dirty-state causes and pending conversion state.
-- Synchronize the CMake version, support renamed native-IDF component directories,
-  and keep generated example artifacts out of release packages.
-
-### Added
-
-- Shared CLI help topics, `detect` alias and cached `console` statistics.
-- Explicit HIL detection and quiet duration soaks with bounded aggregate history,
-  complete-batch checks, console-loss rejection and DTR/RTS selection.
-- Console queue regressions and physical USB stall/disconnect test procedures.
-- Shared CLI manual owner polling, operation deadlines, zero/one/multiple-transfer
-  assertions, explicit device-state invalidation and cached bus context.
-- Stable firmware identity output and native ESP-IDF example build metadata,
-  with runner checks that distinguish flashed firmware from host source.
-- HIL suites for invalid-input isolation, raw/tracked registers and owner budgets,
-  cancellation, deadlines and recovery; manual/blocking one-shot workflows.
-- Testing guide with host, sanitizer, framework, package and hardware procedures.
-- Doxygen checks for warnings, local links, public API coverage and private API
-  exclusion, with host regressions and a CI job.
-- Explicit Python 3.10 test prerequisite, CTest/CI time limits and a regression
-  that checks the generated Doxygen version.
-- Standalone CMake integration guidance and framework boundary checks covering
-  the shared CLI as well as the core; no application repository is required.
-- Example bus frequency, timeout and Arduino serial baud overrides, with
-  transport-specific range checks.
-- A TMP112D address-select regression for internal thermostat configuration
-  without a physical ALERT pin.
-- Build-time example model/address selection with capability checks, applied
-  before initial I2C access on both Arduino and native ESP-IDF.
-- Serial HIL suites with bounded command completion, baseline restoration,
-  machine-readable results and transcripts; host tests also exercise the real
-  shared CLI output. Physical execution remains pending.
-- Byte-by-byte partial-write fault matrices and stalled hardware-conversion tests.
-- Separate core and shared CLI implementation files by responsibility while retaining
-  their public APIs and shared configuration engine; update all build/package paths.
-- Complete chip/peer feature matrix and field-integration guide; consistent
-  `init`, bound-profile initialization and common settings/sample/register names.
-- Pure configuration validation/encoding and expected register words, unit/count
-  helpers, cached sample timestamp/fresh-conversion provenance and age checks,
-  health snapshots, statistics reset and explicit outside-change invalidation.
-- Bookended live register snapshots with explicit temperature trust flags.
-- Explicit shared-bus general-call reset and receive-only SMBus Alert Response,
-  preserving raw status and model-specific alarm-cause semantics.
-- Cooperative discovery/scan/self-check and a full configuration test with
-  baseline restoration, plus field-oriented readback and freshness CLI commands.
-- Cooperative initialization, configuration, recovery, shutdown and read jobs,
-  with bounded transfers per poll, operation deadlines, cancellation, staged
-  desired settings and retained exactly-once results. Legacy synchronous APIs
-  share the configuration state machine.
-- TMP112D address-select model for 0x40..0x43, capability-aware ALERT GPIO
-  validation, eight-address discovery and native IDF handle support.
-- Shared CLI operation/result/cancel commands, raw register diagnostics,
-  conversion/threshold helpers, finite mixed stress, quiet sampling, run statistics, transport-counter
-  reset and optional physical ALERT sampling.
-- Independent owner-operation failure/deadline/budget tests and exhaustive
-  model/address validation.
-- Managed PlatformIO native ESP-IDF S2/S3 example builds and unbuffered CLI console.
-- Regression coverage for format provenance, CLI failure workflows, version sync,
-  framework-free headers, IDF component naming and isolated release consumers.
-- Cross-library audit and clarified callback lifetime/configuration timing contracts.
+- Preserve configuration drift and temperature-format uncertainty across
+  tracked reads, partial observations, setter calls, rebinding and recovery.
+  A matching EM marker alone cannot establish that the payload is current.
+  Retain a low-threshold mismatch even when the high-threshold read fails.
+- Reject CLI setup replacement during active work. Keep the existing session
+  on invalid replacement and clear stale input, results and statistics on
+  successful reuse. Keep target bindings and desired settings consistent
+  after rejected commands.
+- Report configuration drift and untrusted readings in live CLI diagnostics.
+  Accept tab separators and decimal or hexadecimal integers, discard malformed
+  control-character input and show dirty-state causes and pending conversions.
+- Stop background I2C when a watch ends or times out. Preserve pending
+  one-shots after transient read failures and count elapsed time across
+  32-bit clock wrap.
+- Correlate HIL replies with fresh markers, operation tokens and final statuses.
+  Manual cancellation and deadline expiry require two matching errors around
+  one result with the expected token, kind and write flag. Reject duplicate
+  polls and contradictory progress. Operation tokens must increase, while the
+  acquisition clock may wrap.
+- Check every diagnostic row, snapshot trust, transfer counts, temperature
+  extrema, acquisition progress and console loss. Missing suites, unrelated
+  disconnect errors and incomplete batches cannot produce an overall pass.
+- Bound serial capture, protect existing reports and preserve setup failures.
+  Save the baseline before mutations. Stop sending commands after a firmware
+  restart or lost framing and report unverified restoration.
+- Prevent Arduino build metadata and HIL reports from attributing exported
+  source to a parent repository. Report unknown firmware identity when Git
+  cannot verify the checkout.
+- Support ROM CDC on IDF 5.3 and IDF 6. Remove the unverified S3 PSRAM flag.
+  Limit PlatformIO build identity defines to project sources to avoid rebuilding
+  the Arduino framework for timestamp changes.
+- Synchronize CMake and Doxygen versions, support renamed IDF component
+  directories and exclude generated example files from release packages.
+  Fix Doxygen main-page selection, local links and private API exposure.
 
 ## [1.0.0] - 2026-09-22
 

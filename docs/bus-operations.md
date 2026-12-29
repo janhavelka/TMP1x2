@@ -3,8 +3,9 @@
 Include `TMP1x2/BusOperations.h` for general-call reset and SMBus Alert Response
 (ARA). These commands affect the application-owned bus independently of any one
 driver instance. They are never sent by `begin`, `init`, polling or recovery.
-Each helper makes one bounded synchronous callback, with no allocation, delay,
-retry, driver-health update or hidden follow-up transaction.
+Each valid bus command makes one bounded synchronous callback, with no
+allocation, delay, retry, driver-health update or hidden follow-up transaction.
+The decode helpers are pure and perform no I2C.
 
 ## General-call reset
 
@@ -46,9 +47,10 @@ pointer write. Return OK only after the complete requested byte count arrives.
 
 The result preserves `raw`, the responder's seven-bit `address`, and
 `alertStatusBit`. The low bit is status, not a fixed R/W bit. The pure
-`decodeAlertResponse` helper rejects reserved or impossible responder addresses;
-other valid unicast devices remain valid generic responses. No address proves
-device identity. Failed reads/decodes leave the output unchanged.
+`decodeAlertResponse` helper accepts seven-bit addresses from `0x08` through
+`0x77` except the Alert Response address `0x0C`. This range includes devices
+outside the TMP1x2 family. No address proves device identity. Failed reads
+and decodes leave the output unchanged.
 
 An ARA transaction acknowledges the lowest-address winning responder's interrupt
 alert. Other responders may remain pending. One helper call obtains one winner;
@@ -87,7 +89,7 @@ pointer writes and full two-byte words. Remembered-pointer reads and single-byte
 register access are alternate transfer forms, not additional sensor controls.
 
 High-speed I2C requires an HS master-code sequence and correct electrical timing;
-it belongs in a capable application transport. The example adapters use ordinary
-400 kHz transfers. The chip's autonomous SCL-low serial timeout likewise has no
-programmable register. Neither behavior can be established by host mocks; verify
-them with the intended controller and physical hardware if used.
+it belongs in a capable application transport. The example adapters support
+ordinary I2C up to 400 kHz, their default. The chip's autonomous SCL-low
+serial timeout has no programmable register. Verify high-speed operation
+and serial timeout behavior on the intended hardware if used.

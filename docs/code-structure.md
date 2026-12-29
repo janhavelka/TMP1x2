@@ -1,13 +1,9 @@
 # Code organization
 
-TMP1x2 follows the sibling libraries' public boundary: `include/TMP1x2/` holds
-the driver, typed `Config`, `Status`, register constants and generated version.
+`include/TMP1x2/` holds the driver interface, typed `Config`, `Status`,
+register constants and generated version.
 `BusOperations.h` exposes explicit shared-bus commands separately from instance
 initialization. Applications own the transport, clocks, GPIOs and serialization.
-
-Most sibling libraries keep their implementation in one source file. TMP1x2
-separates its larger implementation by responsibility to make protocol and
-failure-state review easier, while retaining the public API.
 
 | Implementation | Responsibility |
 | --- | --- |
@@ -22,20 +18,20 @@ All tracked register access goes through the same transport/health functions.
 Temperature decoding has one implementation shared by diagnostic, manual and
 owner reads. Binding, setters and owner admission share threshold normalization;
 CONFIG checks share fixed-bit validation, stable-bit comparison and dirty-state
-observation. There are no platform-specific core implementations, hidden retries,
-dynamic allocations or additional public helper classes.
+observation. The core is platform-independent and uses no dynamic allocation
+or hidden retries.
 
 Both firmware examples compile one shared CLI class:
 
 | Example implementation | Responsibility |
 | --- | --- |
+| `examples/common/BoardConfig.h` | Shared build-time board defaults and checks for model, address, pins and bus settings |
+| `examples/common/ConsoleBuffer.h` | Bounded output queue, partial writes and console loss counters |
 | `examples/common/Tmp1x2Cli.cpp` | Setup, line parsing and command dispatch |
 | `examples/common/Tmp1x2CliDiagnostics.cpp` | Cooperative operations, diagnostics, configuration tests and sampling runs |
 | `examples/common/Tmp1x2CliOutput.cpp` | Help, ANSI styling, cached status and result rendering |
 | Arduino / native IDF `main.cpp` | Framework transport adapters, board initialization and console servicing |
 
-This separation follows the diagnostic/style boundaries in MB85RC, ADS1115 and
-24Cxx examples while keeping Arduino and native IDF behavior in shared code.
 CLI setup validates replacements before changing callbacks and rejects active
 work or pending manual conversions. Successful idle reuse clears the old session's
 input, results and statistics while retaining driver format uncertainty.
@@ -43,9 +39,9 @@ Watch and mixed stress share the same sampling path and query the driver's
 pending-conversion state directly.
 
 Standalone CMake and native IDF register the same explicit core source list.
-PlatformIO includes `src/**` and `examples/common/**`. A custom build must compile
-all five core source files, and all three shared CLI sources when using the example
-processor. The package check requires these sources and links an isolated
-consumer across each core responsibility. Native ESP-IDF examples are validated
+The Arduino PlatformIO environments include `src/**` and `examples/common/**`.
+A custom build must compile all five core source files. Include all three shared
+CLI sources when using the example processor. The package check requires these
+sources and links an isolated consumer against the core. Native ESP-IDF examples are validated
 with full firmware builds for both targets, as described in the
 [testing guide](testing.md).

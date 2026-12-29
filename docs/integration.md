@@ -11,12 +11,18 @@ the call. The supplied timeout covers lock acquisition and the entire transfer.
 The application owns bus creation, destruction, pins, speed, locking, retries,
 recovery and scheduling. The core never calls a bus begin/end/reset routine.
 Keep the context and callbacks alive while the instance remains bound, until
-`unbind()`, destruction, or replacement by a new binding. `end()` retains the
-binding: probes, raw diagnostics and `recover()` can still call it afterward.
-Serialize all calls on a
-driver instance and on the shared bus. Calls are task-context APIs, not ISR-safe;
-callbacks must not re-enter the same instance. `end()` releases local state; use
-shutdown mode explicitly when the physical sensor must stop converting.
+`unbind()`, destruction, or replacement by a new binding. Serialize all calls
+on a driver instance and on the shared bus. Call from task context only.
+Callbacks must not re-enter the same instance.
+
+An idle `bind(config)` clears the previous binding before validating its
+replacement. Use `validateConfig(config)` first if you need to keep the current
+binding on invalid input. A `BUSY` rejection leaves the binding intact.
+`end()` deinitializes managed access without I2C and retains the binding for
+probes, raw diagnostics and recovery. If `end()` cancels a job, consume its
+pending result before resuming bus access.
+To stop physical conversions, call `shutdown()` before `end()` and check its
+status.
 
 For shared-bus scheduling, use the [cooperative owner API](owner-operations.md):
 bus-silent start methods followed by `poll(nowMs, maxTransfers)` and exactly-once
@@ -33,10 +39,11 @@ adapters; other C++17 platforms implement these small callbacks with their own
 bounded I2C API. The shared example CLI is framework-neutral as well.
 
 Validation errors and conversion-not-ready results are distinct from I2C
-failures. Health is passive: READY, DEGRADED, OFFLINE and UNINIT describe observed
-transport behavior. OFFLINE does not prevent an explicit retry. Recovery is
-requested by the application and restores the cached desired settings; it does
-not recover or reset the shared bus.
+failures. `UNINIT` means the driver is uninitialized. Once initialized,
+`READY`, `DEGRADED` and `OFFLINE` reflect tracked transport outcomes.
+An explicit call can still access the bus while `OFFLINE`. A successful
+tracked transfer restores `READY` even if configuration remains dirty.
+`recover()` reapplies and verifies the desired settings on the existing bus.
 
 Preserve the distinction between a transport failure and adapter rejection
 before a transfer starts. Do not report a fabricated I2C failure for a local
@@ -45,10 +52,10 @@ without identifying its phase, return `I2C_ERROR` with useful detail rather than
 guessing address versus data NACK. Return OK only after the complete requested
 write/read succeeds. See the example adapters for concrete error mapping.
 
-Raw register writes are diagnostics. They invalidate configuration trust;
-recover the desired profile before relying on typed reads. A failed
-write may have reached hardware, so ambiguous transfer errors also invalidate
-trust. Multi-register updates must not be treated as atomic hardware operations.
+Both `writeRegister()` and `writeRegisterRaw()` invalidate configuration
+trust once a write is attempted, even on a transfer error. Recover the desired
+profile before relying on managed measurements. Multi-register updates can
+leave partial hardware changes.
 
 Tracked word reads (`readRegister` / `readRegister16`) return successfully read
 words even when their contents differ from the desired settings. Such CONFIG,
@@ -78,14 +85,16 @@ Changing the desired EM through a synchronous setter or rebinding also retains
 the previous profile's format evidence, even without a prior diagnostic read.
 This covers hardware whose marker already matches the replacement profile while
 the payload still belongs to the previous format.
-Explicit `unbind()` forgets all state, including that evidence. A missing clock
+Explicit `unbind()` discards the binding and uncertainty evidence but preserves
+the instance's operation token counter. A missing clock
 can leave format evidence latched even if the operation failed before writing;
 provide the clock and recover rather than trying to clear uncertainty by changing
 the desired EM setting again.
 Entering shutdown from continuous mode also requires a 36 ms settling interval
 before a one-shot can start, using the clock hook or owner poll timestamps.
-Same-format continuous operations
-do not require a clock or temporary shutdown.
+Same-format continuous configuration needs no settling clock when no format
+refresh is pending. A direct CONFIG write or `invalidateDeviceState()` requires
+a refresh even if EM reads back unchanged.
 
 Synchronous configuration/recovery helpers use the same configuration state
 machine as owner jobs. Each typed setter performs at most 11

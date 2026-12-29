@@ -33,6 +33,10 @@ ctest --test-dir build-tests --output-on-failure
 python tools/check_contracts.py
 ```
 
+The CTest commands here use `--test-dir`, available in CMake 3.20 and later.
+With CMake 3.16–3.19, run `ctest --output-on-failure` from the corresponding
+build directory, then return to the repository root.
+
 On Windows, add `-G Ninja` when using an installed Ninja/GCC toolchain, or
 `-G "MinGW Makefiles"` for MinGW. With Visual Studio, omit the GCC warning flags,
 build with `--config Debug`, and pass `-C Debug` to CTest. Use a new build directory
@@ -127,8 +131,8 @@ python scripts/generate_version.py check
 ```
 
 The generator updates the public version header, CMake, IDF metadata and Doxygen
-version. Do not edit the generated header by hand. To verify a release archive
-on Windows, create the output directory if needed and run:
+version. Do not edit the generated header by hand. The package checker uses
+CMake 3.20 or newer. On Windows, run the following from the repository root.
 
 ```powershell
 New-Item -ItemType Directory -Force build-package | Out-Null

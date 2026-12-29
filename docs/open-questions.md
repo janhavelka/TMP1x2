@@ -14,9 +14,10 @@ claim should cover one product configuration or a wider library matrix.
 For either scope, record the exact configuration and run the relevant physical
 checks for every behavior the claim includes.
 
-**Example.** A TMP112D in the address-select X2SON package answers at I2C
-address `0x40`. That board can test temperature readings and address
-selection. To check how an ALERT pin behaves, use a package that has one.
+**Example.** On a board with a TMP112D in the address-select X2SON package,
+the ADD0 strap selects an address in `0x40..0x43`. That board can test
+temperature readings and address selection. To check how an ALERT pin
+behaves, use a package that has one.
 Identify the actual sensor from the fitted part or assembly record.
 
 | Option | Pros | Cons |
@@ -45,7 +46,7 @@ needs its own limit.
 | Option | Pros | Cons |
 | --- | --- | --- |
 | Use continuous conversion and poll the latest register | Simple for a trend display or periodic monitoring. The caller can enforce a maximum read age. | The read timestamp does not establish a distinct conversion or when the sensor converted the value. |
-| Use shutdown and call `readBlocking()` in a simple owning loop | A short call sequence can obtain a confirmed conversion in a loop that can wait. | The caller waits during conversion. The polling budget can overrun by the last CONFIG and TEMP callbacks, so include their bounded time in the caller's budget. |
+| Use shutdown and call `readBlocking()` in a simple owning loop | Starts a one-shot or joins one already pending. A successful read confirms completion. | Requires a `nowMs` callback. The polling budget is checked between iterations, so allow time for up to two additional bounded I2C callbacks. |
 | Start one measurement from shutdown and let the code in charge of the bus check for it in later turns | Obtains the same confirmed conversion while other devices can use the bus during the wait. | The caller must schedule checks and collect the final success or error. Both one-shot paths still need time for the measurement and the bus transfers. |
 
 Use continuous mode when a recent observation satisfies the requirement.

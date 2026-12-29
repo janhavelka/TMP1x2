@@ -1,20 +1,32 @@
 # Diagnostic examples
 
 The [serial HIL runner](../docs/hil-runner.md) drives either example and saves
-JSON results and a transcript. Build and flash the chosen example separately,
-configure its model/address, and close the serial monitor before running it.
+JSON results and a transcript. Configure the model and address **before building
+and flashing** the example. Close the serial monitor before starting the runner.
 
 Both examples run the same framework-neutral command processor in `common/Tmp1x2Cli*.cpp`, split into command dispatch, diagnostics and output. Arduino and native ESP-IDF therefore have the same commands, aliases, help layout, ANSI colors, finite sampling workflows and parsing behavior. These are bring-up diagnostics, not a multitask bus-manager implementation.
 
 `common/BoardConfig.h` selects SDA 8, SCL 9, 400 kHz and a 50 ms transaction timeout. Override `TMP1X2_I2C_SDA`/`TMP1X2_I2C_SCL` or edit this example-only file for your hardware. Optional `TMP1X2_ALERT_PIN` defaults to -1 (disabled); configure an input with appropriate external pull-up for physical ALERT diagnostics. Fit appropriate external I2C pull-ups. Platform pin setup and handles stay in the examples.
 
-Set `TMP1X2_MODEL` (`0` TMP102, `1` TMP112, `2` TMP112D address-select) and
-`TMP1X2_I2C_ADDRESS` before flashing: startup initializes that target before the
-CLI accepts commands. The default address is `0x48` for models 0/1 and `0x40`
-for model 2. For a TMP112 strapped to `0x49`, add `-DTMP1X2_MODEL=1` and
-`-DTMP1X2_I2C_ADDRESS=0x49` to the selected environment's `build_flags`, or edit
-the shared header. Both Arduino and native IDF use these settings. Invalid
-model/address or unsupported ALERT combinations fail compilation.
+Choose `TMP1X2_MODEL` and `TMP1X2_I2C_ADDRESS` from the BOM and wiring.
+Neither an ACK nor a plausible CONFIG word identifies the part.
+
+| Model setting | Part | Address range | Default |
+| --- | --- | --- | --- |
+| `0` (default) | TMP102 | 0x48–0x4B | 0x48 |
+| `1` | TMP112 classic or fixed-address X2SON with ALERT | 0x48–0x4B | 0x48 |
+| `2` | TMP112D X2SON with ADD0 instead of ALERT | 0x40–0x43 | 0x40 |
+
+For a TMP112 strapped to `0x49`, add `-DTMP1X2_MODEL=1` and
+`-DTMP1X2_I2C_ADDRESS=0x49` to the selected PlatformIO environment's
+`build_flags`, or edit the shared header. Both examples reject mismatched
+model/address selections and unsupported ALERT combinations at compile time.
+
+**Startup writes to the selected device automatically.** Setup schedules
+`INITIALIZE`. The main loop reads CONFIG, checks its fixed bits, then writes
+and verifies CONFIG, TLOW and THIGH. The default profile uses continuous mode
+at 4 Hz, normal format, 75 °C and 80 °C thresholds, active-low comparator
+output and a one-fault queue. The CLI starts this work without waiting for input.
 
 `TMP1X2_I2C_FREQUENCY_HZ` selects ordinary I2C up to 400000 Hz (default 400000);
 these example adapters do not issue the high-speed master code.
@@ -24,12 +36,14 @@ example-specific limit. `TMP1X2_SERIAL_BAUD` defaults to 115200 for Arduino;
 native ESP-IDF's console baud and routing are selected in its SDK configuration.
 Match the monitor or HIL runner's baud to the firmware console.
 
-`bus` reports the configured pins, clock and transfer timeout
-without I2C. `version` includes a separate `Firmware: git=... tree=... built=...`
-line. Arduino and native IDF builds identify the source checkout; an exported
-archive without Git reports unknown source identity. A host checkout revision
-does not identify an already flashed binary. Use the runner's expected-firmware,
-framework and target checks when recording reproducible results.
+`bus` reports the configured pins, clock and transfer timeout without I2C.
+`version` shows the framework, target, library version and a separate
+`Firmware: git=... tree=... built=...` line. `settings` shows the desired
+sensor profile. Both builds report unknown Git identity for an exported
+archive, even inside another repository. Arduino checks tracked changes only.
+Native IDF also checks untracked files. Use the runner's
+[firmware identity checks](../docs/hil-runner.md) to compare the flashed image
+with the intended build.
 
 ## Arduino / PlatformIO
 
@@ -108,46 +122,49 @@ do not establish physical USB behavior.
 
 ## Typical session
 
+The first prompt can appear while initialization is still in progress.
+Wait for `Operation result:` with the matching token, `kind=INITIALIZE` and
+`[I] OK` before reading the sensor. If you connect later, use `result` and
+`health` to check completion and configuration trust.
+
 `help` shows all command groups with the same layout and colors in both
 frameworks. `help connection`, `help data`, `help job`, `help config`,
 `help alert`, `help registers` and `help diagnostics` show one group;
 `help common` covers console preferences and `help all` restores the full view.
 `?` accepts the same topics. Help is bus-silent and remains available during work.
 
+Enter these commands one at a time on the default profile. After each `mode`
+or `measure`, wait for the matching successful operation result before continuing.
+
 ```text
 help
 color off
-discover
-end
-model tmp112
-addr 0x48
-begin
+version
+settings
 config
 read
 mode shutdown
-start
-poll
-tryread
-threshold 20 30
-alert interrupt
-polarity low
-faults 2
-watch 20 1000
-stop
+measure
+sample
+mode cont
 health
 ```
 
-Startup defaults to TMP102, address 0x48, continuous mode and 4 Hz. TMP102/TMP112 have no unique device-ID register: address ACK and configuration plausibility cannot identify the installed model. Select the model from the BOM. `model tmp112d` selects the X2SON address-select variant at 0x40–0x43 without physical ALERT; fixed-address ALERT variants use `model tmp112` at 0x48–0x4B. Discovery checks all eight candidate addresses.
+`config` reads live CONFIG. After the shutdown measurement, `sample` should
+show `one-shot=confirmed`. To switch targets, use `end`, select
+`model tmp102`, `model tmp112` or `model tmp112d`, then set `addr` and check
+`settings` before `begin`. Restarting the example selects the build-time target.
 
 Startup, `begin/init`, setting changes, `recover` and `shutdown` schedule
-cooperative operations. Each loop polls at most one transfer for that operation,
+cooperative operations. Automatic polling uses at most one transfer per loop,
 including across settling intervals. Wait for the terminal result before sending
 the next setting command. `job` shows cached progress/staged settings; `result`
 shows the last terminal result, automatically collected by the CLI. `measure`
-(`request`) schedules a read: latest temperature in continuous mode, a fresh
-one-shot in shutdown mode. `cancel` and `stop` cancel an active operation without
-I2C. A possible partial write remains dirty until explicit recovery. Cached
-diagnostics and the input parser remain available while an operation runs.
+(`request`) schedules a latest-register read in continuous mode or a fresh
+one-shot in shutdown mode. `cancel`, `job cancel` and `stop` cancel a direct
+owner operation without I2C. A possible partial write remains dirty until
+explicit recovery. Cached diagnostics and the input parser remain available
+while an operation runs.
 
 ## Manual owner-operation checks
 
@@ -155,9 +172,9 @@ Automatic polling is enabled by default. `job auto 0` pauses automatic owner
 polling so a host or operator can inspect one exact step. `job step [budget]`
 calls the owner with 0..255 transport callbacks (default 1) and reports the actual
 count. Zero checks deadlines without I2C. `job start init|recover|shutdown|read
-[timeout_ms]` accepts an explicit relative deadline of 1..2147483647 ms; normal
-commands continue to use their existing deadlines. Use a long enough budget for
-manual typing. Cached `job`, `result`, `health`, `settings`, `bus` and counter
+[timeout_ms]` accepts a timeout of 1..2147483647 ms (default 1000). The clock
+keeps running while polling is paused, so allow time for manual typing.
+Cached `job`, `result`, `health`, `settings`, `bus` and counter
 queries remain available. `job auto 1` resumes automatic polling.
 This switch controls owner jobs started directly from commands. Watch, scans
 and diagnostics retain their normal scheduling, including full-test profile
@@ -180,12 +197,26 @@ xfer_assert 2 2 0
 job
 ```
 
-The two transfers read CONFIG and trigger OS. Wait until the reported conversion
-poll time, then step once to check readiness and once to acquire TEMP. Each step
-must report at most one transfer; the terminal result must report a confirmed
-one-shot sample. `xfer_assert 4 4 0` checks the normal completed sequence. If a
-transfer fails, retain the error and counters rather than treating this count as
-proof of a successful conversion. Restore `job auto 1` before automatic tests.
+The first two transfers read CONFIG and write the OS bit. Wait at least 36 ms
+after the trigger. `next` is an absolute MCU clock reading in milliseconds.
+If the sensor is ready on the first check, the next two steps read CONFIG and
+TEMP respectively.
+
+```text
+job step 1
+job step 1
+result
+sample
+xfer_assert 4 4 0
+job auto 1
+```
+
+Check for `done=yes`, a matching `READ` result with `OK` and a result sample.
+Use `sample` to verify the same raw value and timestamp with `one-shot=confirmed`.
+An early step can report zero transfers. If OS is still clear, repeat
+`job step 1` until completion. Each additional readiness read adds one transfer
+to the expected count. Keep any error and counter evidence. Re-enable automatic
+polling even if the check fails.
 
 To test cancellation, start an operation in manual mode, step to the intended
 point, capture `xfer_stats`, then run `cancel` and `result`. Cancellation must add
@@ -203,7 +234,29 @@ possible without resetting or inferring driver health from adapter totals.
 
 ## Sampling and diagnostics
 
-`read` returns the latest sensor register, including possible stale/reset data. Continuous `watch` may report the same conversion repeatedly. Shutdown-mode `watch` schedules one-shots, polls without blocking the CLI, and stops on a 500 ms completion timeout. Every watch/stress run is finite, accepts `stop`, and has bounded input work per loop. A stopped or timed-out watch issues no further background I2C. A pending one-shot remains available to `tryread` or a later watch; a transient read error does not discard it. Manual `start` requires explicit `poll`/`tryread` or joining a watch. Synchronous `readblocking` is explicitly diagnostic and accepts a bounded deadline.
+- `read` reads the latest TEMP register in either mode, even if stale or at its
+  reset value. It leaves a pending manual one-shot in place.
+- In shutdown mode, `start` triggers a manual one-shot. `poll` checks readiness
+  without consuming it. With no pending one-shot or during its first 35 ms,
+  `poll` returns `Ready: no` without I2C. Poll again to check OS.
+- `tryread` checks readiness itself. In shutdown mode it returns
+  `MEASUREMENT_NOT_READY` until a pending one-shot is ready, then consumes it
+  on a successful TEMP read. In continuous mode it behaves like `read`.
+- `readblocking [timeout_ms]` reads the latest value in continuous mode. In
+  shutdown it starts or joins a one-shot and blocks CLI input while polling (1..5000 ms,
+  default 500). An in-flight transfer can outlast the polling deadline.
+
+`timing` shows the 35 ms conversion maximum and the continuous period at the
+selected rate (250 ms at 4 Hz). A cooperative shutdown read adds a 1 ms clock
+margin. Changing EM uses two 36 ms waits to settle the old format and complete
+a new-format conversion.
+
+`watch [N] [interval_ms]` defaults to 20 samples at 1000 ms, and
+`stress [N] [interval_ms]` to 100 at 100 ms. Both accept 1..100000 attempts
+and 1..60000 ms intervals. Continuous reads may repeat a conversion. Shutdown
+sampling starts or joins one-shots and stops if still waiting after 500 ms.
+`stop` ends sampling without further background I2C. After a stop, timeout or
+transient read error, `tryread` or another watch can consume a pending one-shot.
 
 `stress_mix [N]` runs 1..100000 finite cycles (default 100), with separate probe,
 live configuration, threshold and temperature phases and a 100 ms pause between
@@ -231,11 +284,11 @@ Additional diagnostics:
 
 | Commands | Behavior |
 | --- | --- |
-| `verbose [0|1]`, `quiet [0|1]` | Control per-sample output; cached samples and run statistics still update |
+| `verbose`, `quiet` | Query output or set it with `0` or `1`. Quiet mode suppresses individual samples and immediate run errors. Statistics still update |
 | `stats [reset]` | Cached finite-run progress, elapsed time, errors, temperature min/max/mean and health/adapter deltas; reset after sampling stops |
 | `xfer_stats/counters`, `xfer_reset` | Independent adapter counters, including scan/probe/raw traffic; idle reset preserves driver health |
 | `xfer_assert <attempts> [<ok> <fail>]` | Exact cached transfer assertion; no I2C; saturated counters fail exact assertions |
-| `bus` | Cached pins, bus clock and timeout; `version`/`settings` show framework and target |
+| `diag` | Cached version, desired settings, health, operation and run statistics |
 | `invalidate` | Bus-silent external-change notification; clears cached CLI sample and requires recovery |
 | `rawread <0..3>`, `rawwrite <1..3> <raw16>`, `rawdump` | Bound-only raw register access without tracked health; writes retain dirty-state uncertainty |
 | `timing`, `convert <raw16>` | Conversion bounds/rates and pure temperature-register decoding |
@@ -280,27 +333,28 @@ Both leave driver health, desired settings, configuration trust and the cached
 CLI sample unchanged; their physical transactions count in `xfer_stats`.
 Discovery's CONFIG reads may acknowledge interrupt ALERT on responding devices.
 
-`selfcheck` or bare `selftest` runs a cooperative read-only sequence with
-pass/fail/skip counts: interface plausibility, configuration, thresholds,
-temperature and optional physical GPIO. Reads may acknowledge interrupt ALERT.
+`selfcheck` or bare `selftest` runs nine read-only checks covering the binding,
+initialization, CONFIG plausibility, live settings, readback, thresholds,
+temperature, optional ALERT GPIO and a register snapshot. Reads may acknowledge interrupt ALERT.
 An unavailable GPIO is a skipped check. This workflow does not establish sensor
 accuracy or prove a new continuous-mode conversion.
 
-`selftest full` explicitly changes sensor configuration through 18 verified
+`selftest full` requires initialization and no pending manual one-shot.
+It changes sensor configuration through up to 18 verified
 profiles covering every conversion rate, both modes/formats, both thermostat
 modes, both polarities, all fault queues and representative threshold windows.
-It captures the original desired profile and restores it at the end. Test
+It attempts to restore the captured desired profile at the end or on the first failure. Test
 thresholds are chosen to remain representable when normal format is exercised.
 The result reports test outcomes and restoration separately; register verification
 does not replace physical thermostat or accuracy testing.
 
-During the full test, the first `stop`/`cancel` cancels the active case and schedules
-bounded baseline restoration. Polling continues while restoring. A second cancel
-aborts restoration, retains the baseline as the desired profile and requires
-explicit recovery. If restoration cannot reach hardware, that failure remains
-visible; the CLI does not claim the old hardware profile was restored. A last-
-resort bus-silent baseline rebind starts a new driver-health session, while the
-diagnostic result and adapter counters retain the failure evidence.
+During the test cases, `stop`, `cancel` or `job cancel` skips the remaining cases
+and schedules baseline restoration. Restoration runs automatically, even with
+`job auto 0`. Check `job` for `restoring=yes`. **Any cancellation during
+restoration aborts it**, even if restoration began on its own. If restoration
+fails or is aborted, the CLI rebinds the captured profile without I2C, marks
+configuration dirty and starts a new driver-health session. Inspect `result`
+and `xfer_stats`, then use `job auto 1` and `begin` to reapply and verify the profile.
 
 ## Explicit shared-bus maintenance
 
@@ -312,14 +366,16 @@ device and every other affected driver afterward. No initialization, self-test,
 stress or recovery command sends a general-call reset implicitly.
 
 `ara` / `alertresponse` performs one receive-only SMBus Alert Response transaction.
-It reports the raw byte, winning address and status bit. Cause decoding is used
-only for the selected known model/address, because TMP102 and TMP112 publish
-different low-bit mappings. This acknowledges the winning device's interrupt;
-it does not automatically drain all responders. Address-select TMP112D supports
+It reports the raw byte, winning address and status bit. The CLI decodes the
+cause only when the winner matches the selected address, the driver is
+initialized and configuration is trusted. Decoding uses the configured model
+and polarity. Even a failed response may acknowledge an interrupt. Other
+responders require separate transactions. Address-select TMP112D supports
 this protocol despite lacking a physical ALERT pin.
 
 Both commands affect adapter counters and bypass per-device tracked health.
 See [BusOperations](../docs/bus-operations.md) for framing, uncertainty and exact
 model-specific semantics.
 
-Actual hardware and native-IDF build validation are reported in the repository validation notes; successful host tests do not establish those claims.
+See the [validation results](../docs/validation.md) for completed builds and
+the status of physical tests.

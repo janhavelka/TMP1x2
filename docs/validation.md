@@ -1,12 +1,36 @@
 # Validation results
 
+Each entry records the versions, checks and counts for that run. Local build
+directories and logs were temporary and are excluded from Git. Use the
+[testing guide](testing.md) for current commands and the
+[hardware checklist](hardware-validation.md) for physical qualification.
+
+## 2026-12-29 HIL owner evidence
+
+The [owner review](audit-review-2026-12-29.md) records the original false
+passes and the corrections verified at `2b2c507d55d7009deaf291151e475443e719e6d5`.
+The compiled register model passed with intact replies and verified
+restoration. Truncated cancellation and timeout replies left the owner
+suite INCONCLUSIVE. The runner blocked further writes and reported FAIL
+because it could not verify restoration. Token tests rejected reuse and
+wrap while allowing the acquisition clock to wrap.
+
+| Check | Result |
+| --- | --- |
+| Windows host | Ninja Debug build passed with MinGW GCC 15.2.0, strict C++17 warnings as errors and Python 3.13.12 |
+| CTest and HIL runner | All 12 CTest entries passed. All 103 runner tests passed with the compiled CLI fixture and no skips |
+| Release metadata and framework boundaries | Passed |
+| Doxygen | 115 HTML pages checked. Public API, local links and assets passed |
+| [CI for 2b2c507](https://github.com/janhavelka/TMP1x2/actions/runs/52508510605) | All 10 jobs passed, including Linux ASan/UBSan, documentation, Arduino S2/S3, the package consumer and both targets on ESP-IDF 5.3.2, 5.5.1 and 6.0.1 |
+| Physical HIL | NOT_RUN. No board was flashed or serial port opened |
+
 ## 2026-10-11 Python HIL runner follow-up
 
 The [runner comparison](library-comparison.md)
 records the sibling implementations used for command framing, evidence checks,
-checkpointing and long-run measurements. This follow-up adds bus-silent nonce
-markers, rejects ambiguous or late records, persists the captured profile before
-mutations and checks complete diagnostic and soak evidence.
+checkpointing and long-run measurements. This follow-up added bus-silent nonce
+markers, deadline checks, profile checkpoints and diagnostic and soak checks.
+The December review identified gaps in manual owner replies and token ordering.
 
 | Check | Result |
 | --- | --- |
@@ -20,9 +44,7 @@ mutations and checks complete diagnostic and soak evidence.
 | Doxygen | 109 HTML pages; public API, guide links and assets passed |
 | Physical sensor, USB faults and sustained hardware soak | NOT_RUN |
 
-Local checks used Windows, GCC 15.1.0 and Python 3.12.10. Logs are under
-`build-usb-soak/`: `hil-ctest.log`, `hil-arduino.log`, `hil-idf.log`,
-`hil-package-check.log` and `hil-doxygen.log`. The ten-suite, eight-hour-soak dry
+Local checks used Windows, GCC 15.1.0 and Python 3.12.10. The ten-suite, eight-hour-soak dry
 run opened no port. Controlled tests cover FIFO marker ordering, partial-line
 rejection, stale/duplicate/wrong-kind evidence, deadline overruns, checkpoint
 failure, hidden batch temperature excursions and stalled acquisition evidence.
@@ -52,13 +74,11 @@ loss reporting. Physical validation remains pending.
 | Doxygen | 109 HTML pages; public API, guide links and assets passed |
 | Physical hardware, USB stalls and duration soak | NOT_RUN |
 
-Local checks used Windows, GCC 15.1.0 and Python 3.12.10. Logs are under
-`build-usb-soak/`: CTest's `Testing/Temporary/LastTest.log`, `arduino.log`,
-`native-usb.log`, `native-uart.log`, `pio-native.log` and `package.log`. Fresh USB SDK configurations and the local
-PlatformIO override used to select them are under `build-usb/`. A separate build
-using the default project path also followed the new USB defaults when the SDK
-regenerated its cached default values; see `native-defaults.log`. The ten-suite plus eight-hour-soak dry run
-opened no port and generated no hardware evidence. Host tests of clock wrap and
+Local checks used Windows, GCC 15.1.0 and Python 3.12.10. A local PlatformIO
+override selected fresh USB SDK configurations. A separate build using the
+default project path also followed the new USB defaults when the SDK
+regenerated cached values. The ten-suite plus eight-hour-soak dry run opened
+no port and generated no hardware evidence. Host tests of clock wrap and
 12,000 batches do not establish elapsed-time reliability on a powered board.
 
 The first CI matrix exposed two S2 ROM CDC compatibility gaps: IDF 5.3.2 has no
@@ -68,7 +88,6 @@ The adapter now relies on the SDK's existing startup initialization, as shown in
 the [IDF 5.3 console registration](https://github.com/espressif/esp-idf/blob/v5.3.2/components/esp_vfs_console/vfs_console.c),
 and declares the separate component for IDF 6. Host registration tests exercise
 both dependency layouts; they do not substitute for the CI firmware links.
-Local USB rebuild results after this correction are in `native-usb-compat.log`.
 
 ## 2026-10-11 CLI and sibling-test audit
 
@@ -91,10 +110,7 @@ evidence and expand the [physical procedures](hardware-validation.md).
 | Doxygen | 109 HTML pages; public API, guide links and assets passed |
 | Physical hardware | NOT_RUN |
 
-Local checks used Windows, GCC 15.1.0 and Python 3.12.10. Commands follow the
-[testing guide](testing.md), with CMake/CTest output under `build-cli-depth/`.
-Firmware logs are `arduino.log`, `idf-identity-fix.log` and
-`idf-identity-incremental.log` in that directory; package output is `package.log`.
+Local checks used Windows, GCC 15.1.0 and Python 3.12.10.
 The serial runner's nine-suite dry run opened no port and produced no hardware
 result. No board was flashed, sibling source was changed or FieldCore-node
 runtime was tested. Instrumented timing, calibrated accuracy, ALERT/ARA/reset
@@ -119,13 +135,8 @@ checks used Windows, GCC 15.1.0, Python 3.12.10 and the managed PlatformIO Core.
 | Doxygen | Public API, guide coverage, local links and assets passed |
 | Physical hardware | NOT_RUN |
 
-Commands follow the [testing guide](testing.md), using `build-maintainability`
-for CMake, CTest and the release archive. Local firmware/test logs are
-`build-maintainability/arduino.log`, `idf.log`, `pio-native.log`, and
-`Testing/Temporary/LastTest.log`. The IDF results are full native builds, not
-SDK-header compilation. No board was flashed and no FieldCore-node runtime was
-modified or tested. Linux sanitizer execution is provided by CI, not these local
-Windows results.
+No board was flashed and no FieldCore-node runtime was modified or tested.
+The local Windows run did not include Linux sanitizers.
 
 ## 2026-10-03 HIL runner error handling review
 
@@ -136,11 +147,8 @@ command output, deadlines, bounded memory, report reservation, and serial or fil
 failures during setup and finalization. A failed transcript close cannot leave a
 PASS report. Dry-run still opens no serial port and produces no hardware result.
 
-Commands: `python tools/test_hil_tmp1x2_runner.py --cli-fixture
-build-portable-audit/tmp1x2_cli_tests.exe` and
-`ctest --test-dir build-portable-audit --output-on-failure`. These are host tests;
-physical execution remains pending. Updated limits and report recovery are in the
-[runner guide](hil-runner.md).
+The [runner guide](hil-runner.md) describes the current limits and report
+recovery procedure.
 
 The documentation CI job exposed two Doxygen 1.9.8 differences: matching every
 README basename as the main page, and linking to a hidden private nested-class
@@ -199,28 +207,9 @@ The HIL host suite exercises the actual shared CLI rendering using a simulated
 sensor; its fixture is not a physical HIL result. All native test sources and
 fixtures are contained in this repository.
 
-The standalone validation logs are under ignored `build-portable-audit/`
-(`arduino.log`, `idf.log`, `pio-native.log`, `core-no-framework.log`). All ten
-CTest entries are recorded in that build's `Testing/Temporary/LastTest.log`.
-No board was flashed. Linux sanitizer and remote CI jobs were not run locally.
-The startup configuration compiler matrix is retained in
-`build-oct-audit/check-board-config.py`; it is a local check, not a separate CI job.
-
-```powershell
-cmake -S . -B build-portable-audit -G Ninja -DTMP1X2_BUILD_TESTS=ON `
-  '-DCMAKE_CXX_FLAGS=-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror'
-cmake --build build-portable-audit --parallel
-ctest --test-dir build-portable-audit --output-on-failure
-python tools/check_contracts.py
-.\scripts\pio.cmd test -e native
-.\scripts\pio.cmd run -e native_core_no_arduino -e esp32s3dev -e esp32s2dev
-.\scripts\pio.cmd run --project-dir examples/esp_idf/basic -e esp32s3 -e esp32s2
-.\scripts\pio.cmd pkg pack -o build-portable-audit/TMP1x2.tar.gz .
-python tools/check_package.py build-portable-audit/TMP1x2.tar.gz --generator Ninja
-```
-
-The same ten CTest entries run on every supported native host, including the
-actual-CLI parser fixture. No application checkout or board SDK is required.
+No board was flashed. The local Windows checks did not include Linux
+sanitizers. The startup configuration compiler matrix was a separate local
+check outside CI.
 
 ## Earlier validation
 
@@ -295,39 +284,17 @@ configurations were checked for 4 MB flash and package version 1.0.0. The separa
 superseded by these local links. The IDF component naming regression is a CMake
 configure test and does not itself establish a native IDF link.
 
-CI is configured for native IDF 5.3.2, 5.5.1 and 6.0.1 on S2/S3, plus Linux
-ASan/UBSan and package checks. Remote CI and Linux sanitizer execution were not
-run in this session.
+The September checks did not include remote CI or Linux sanitizers.
 
 Two initial-audit runs encountered transient missing-module errors in managed SCons
 (`win32` and `FortranCommon`). Rerunning the affected environment succeeded;
 no second PlatformIO Core or repository workaround was installed. The final S2
-IDF success is recorded separately in `build-audit/idf-final-s2.log`. The follow-up
-owner/CLI changes were rebuilt for all four firmware environments successfully;
-their final logs are `build-parity/arduino.log` and `build-parity/idf.log`.
+IDF build passed. The follow-up owner/CLI changes were rebuilt for all four
+firmware environments successfully.
 The subsequent complete-feature/field-helper pass also compiled and linked all
 four firmware environments, including the new receive-only/general-call adapter
-paths and `BusOperations` component source; final logs are under `build-field/`.
+paths and `BusOperations` component source.
 The final datasheet/structure review rebuilt the split core and CLI for all four
 firmware environments successfully. Strict CTest passed all nine entries, the
 helper suite passed ten groups, native PlatformIO passed 18 groups, and the
-framework-free target linked. Final firmware logs are under `build-recheck/`.
-
-Reproduce the checks from the repository root:
-
-```powershell
-cmake -S . -B build-recheck -G Ninja -DTMP1X2_BUILD_TESTS=ON "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror"
-cmake --build build-recheck --parallel
-ctest --test-dir build-recheck --output-on-failure
-python tools/check_contracts.py
-.\scripts\pio.cmd test -e native
-.\scripts\pio.cmd run -e native_core_no_arduino -e esp32s3dev -e esp32s2dev
-.\scripts\pio.cmd run --project-dir examples/esp_idf/basic -e esp32s3 -e esp32s2
-.\scripts\pio.cmd pkg pack -o build-recheck/TMP1x2-recheck.tar.gz .
-python tools/check_package.py build-recheck/TMP1x2-recheck.tar.gz --generator Ninja
-```
-
-Latest firmware logs and release archive are under ignored `build-recheck/`;
-earlier logs remain under `build-audit/`, `build-parity/` and `build-field/`.
-No board was flashed. The [hardware procedure](hardware-validation.md) remains
-the next step for electrical, conversion-timing and ALERT behavior evidence.
+framework-free target linked. No board was flashed.

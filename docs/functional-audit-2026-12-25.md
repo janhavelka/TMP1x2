@@ -4,8 +4,9 @@
 
 **2026-12-29 update.** A [follow-up review](audit-review-2026-12-29.md)
 reproduced a false pass for incomplete manual job replies and found a
-token rule mismatch in the HIL runner. The conclusion below records
-the evidence available on December 25.
+token rule mismatch in the HIL runner. Both have since been fixed and
+covered by regression tests. The conclusion below records the evidence
+available on December 25.
 
 No hard functional bug was confirmed in the paths reviewed. No code change is recommended on this evidence.
 

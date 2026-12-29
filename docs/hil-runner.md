@@ -85,9 +85,14 @@ python tools/hil_tmp1x2_runner.py --port COM7 --model tmp102 --address 0x48 --ex
 ```
 
 Use `native-esp-idf` for the native IDF framework and `esp32s2` for an S2 target.
-Commit comparisons accept a matching 7..40-digit Git abbreviation because older
-Arduino build metadata abbreviates revisions. A commit match alone does not
-prove the source tree was clean; use `--require-clean-firmware` when that matters.
+Commit comparisons accept a matching 7..40-digit Git abbreviation because
+Arduino build metadata abbreviates revisions. `--require-clean-firmware` checks
+that the flashed image reports `tree=clean`. The Arduino build checks tracked
+files only. The native IDF build also checks untracked files. Neither checks
+ignored files. Without a project checkout, both examples report unknown Git
+identity. The runner also ignores any enclosing repository when recording
+host source details. For reproducible builds, inspect all build inputs before
+flashing.
 Without an expectation, unknown firmware fields remain unknown and verification
 is recorded as `not requested`. The host checkout's commit never substitutes for
 the flashed image's identity. Host provenance records the start and end commit,
@@ -241,7 +246,7 @@ output, then restore the entry value during cleanup. This also applies to
 continuous read-only runs. Quiet mode keeps large finite runs within the response
 limit; their terminal summaries still contain all run and transfer counters.
 
-Startup capture and each command response are limited to 8 MiB. Reaching this
+Startup capture and each command response are limited to 8 MiB. Exceeding this
 limit stops that check as INCONCLUSIVE. The runner
 accepts at most 32 suite selections and stops after 10,000 recorded checks, with
 room reserved for cleanup. Ordinary configurable time windows are at most 86,400
@@ -250,12 +255,15 @@ in their outer window as the command deadline.
 
 Mutating suites save the original desired profile. In `finally`, cleanup sends
 one `stop`, verifies that owner work is idle, and consumes any retained manual
-one-shot within a bounded window. It then recovers and restores all settings with
-typed commands. Extended mode is selected before restoring potentially
-extended-only threshold values; original mode and format are reinstated. Final
-configuration verification, snapshot and health must pass. A full-test
-cancellation waits for the firmware's own baseline restoration; a second cancel
-would abort that restoration and is not sent automatically. A first Ctrl-C
+one-shot within a bounded window. If the owner suite took control of polling,
+cleanup re-enables it before restoring the profile. For a changed profile the
+runner uses recovery and typed commands, selecting extended mode before writing
+thresholds that might require it. It checks the original settings, configuration
+readback, snapshot and health.
+
+Stopping a full test during a test case schedules the firmware's baseline
+restoration. A stop issued during restoration aborts it, even if it is the
+first stop. The runner does not send a second stop. A first Ctrl-C
 between complete commands attempts cleanup. Interrupting an incomplete serial
 command loses response framing and defers cleanup as described below. Killing
 the process, losing power or disconnecting the serial cable can prevent cleanup.
